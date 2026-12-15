@@ -1,0 +1,9 @@
+node_modules/
+build/
+build-*/
+dist/
+prebuilds/
+test/output/
+vcpkg_installed/
+*.log
+.DS_Store

@@ -1,0 +1,56 @@
+{
+  "name": "@yourshop/psd-native",
+  "version": "0.1.0",
+  "description": "Render product mockups from PSD/PSB templates: replace smart objects, composite, return RGBA pixels. Node-API addon over PhotoshopAPI.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "files": [
+    "dist",
+    "prebuilds"
+  ],
+  "scripts": {
+    "build:native": "cmake-js compile --CDCMAKE_BUILD_TYPE=Release",
+    "build:debug": "cmake-js compile -D",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:native && npm run build:ts",
+    "test": "node --test test/unit test/golden",
+    "package:prebuild": "cmake-js compile --CDCMAKE_BUILD_TYPE=Release && node tools/copy-prebuild.js"
+  },
+  "dependencies": {
+    "node-gyp-build": "^4.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "ag-psd": "^34.2.6",
+    "cmake-js": "^9.0.0",
+    "node-addon-api": "^8.9.2",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.6",
+    "typescript": "^7.0.2"
+  },
+  "binary": {
+    "napi_versions": [
+      9
+    ]
+  },
+  "license": "UNLICENSED"
+}
