@@ -1,0 +1,33 @@
+diff --git a/PhotoshopAPI/src/Util/Logger.h b/PhotoshopAPI/src/Util/Logger.h
+index 2d464e1..e5aa30b 100644
+--- a/PhotoshopAPI/src/Util/Logger.h
++++ b/PhotoshopAPI/src/Util/Logger.h
+@@ -99,10 +99,10 @@ public:
+             {
+                 if (severity == Enum::Severity::Error)
+                 {
+-                    std::cout << logMessage << std::endl;
++                    if (!m_Quiet) std::cout << logMessage << std::endl;
+                     throw std::runtime_error(logMessage);
+                 }
+-                std::cout << logMessage << std::endl;
++                if (!m_Quiet) std::cout << logMessage << std::endl;
+             }
+         }
+     }
+@@ -113,8 +113,15 @@ public:
+         m_Severity = severity;
+     }
+ 
++    // psd-native patch: stop printing to stdout. Errors still throw std::runtime_error.
++    inline void setQuiet(bool quiet)
++    {
++        m_Quiet = quiet;
++    }
++
+ private:
+     Enum::Severity m_Severity = Enum::Severity::Debug;
++    bool m_Quiet = false;
+     std::mutex m_LogMutex;
+ 
+     Logger() {

@@ -41,8 +41,51 @@ foreach(opt TESTS EXAMPLES BENCHMARKS DOCS PYTHON)
   set(PSAPI_BUILD_${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(FMT_SYSTEM_HEADERS ON)
+
+# Local patches to the submodule (see patches/README.md). Applied once, idempotently.
+find_package(Git REQUIRED)
+file(GLOB PSD_PSAPI_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/patches/photoshopapi-*.patch)
+foreach(patch IN LISTS PSD_PSAPI_PATCHES)
+  execute_process(COMMAND ${GIT_EXECUTABLE} apply --reverse --check ${patch}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/deps/PhotoshopAPI
+    RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+  if(NOT already_applied EQUAL 0)
+    execute_process(COMMAND ${GIT_EXECUTABLE} apply ${patch}
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/deps/PhotoshopAPI
+      RESULT_VARIABLE patch_result)
+    if(NOT patch_result EQUAL 0)
+      message(FATAL_ERROR "Couldn't apply ${patch} to deps/PhotoshopAPI")
+    endif()
+    message(STATUS "Applied ${patch}")
+  endif()
+endforeach()
+
 add_subdirectory(deps/PhotoshopAPI EXCLUDE_FROM_ALL)
+# Its headers count as system headers for our targets, so our warning flags don't flag its code.
+set_target_properties(PhotoshopAPI PROPERTIES SYSTEM TRUE)
+
+# Sanitizers must be set before any of our targets are created
+option(PSD_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
+if(PSD_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Rendering core: plain C++, no Node. psd_document.cc is the only file that includes PhotoshopAPI.
+add_library(psd_core STATIC
+  src/psd_document.cc src/fit.cc src/composite.cc src/blend.cc src/image_io.cc src/pipeline.cc
+  src/warp.cc)
+target_include_directories(psd_core PUBLIC src)
+target_link_libraries(psd_core PUBLIC PhotoshopAPI)
+set(PSD_WARNINGS -Wall -Wextra)
+target_compile_options(psd_core PRIVATE ${PSD_WARNINGS})
 
 # Spike / debug CLI, no Node
 add_executable(psd_cli tools/spike/main.cc)
-target_link_libraries(psd_cli PRIVATE PhotoshopAPI)
+target_link_libraries(psd_cli PRIVATE psd_core)
+target_compile_options(psd_cli PRIVATE ${PSD_WARNINGS})
+
+# C++ core tests (doctest, bundled with PhotoshopAPI)
+add_executable(psd_core_tests test/core/core_tests.cc)
+target_link_libraries(psd_core_tests PRIVATE psd_core doctest)
+target_compile_options(psd_core_tests PRIVATE ${PSD_WARNINGS})

@@ -1,3 +1,4 @@
 [submodule "deps/PhotoshopAPI"]
 	path = deps/PhotoshopAPI
 	url = https://github.com/EmilDohne/PhotoshopAPI.git
+	ignore = dirty

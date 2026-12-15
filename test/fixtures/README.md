@@ -4,7 +4,27 @@ Stored with git LFS (see `.gitattributes`). Templates and artwork are provided b
 spec owner; each template needs a `<name>.expected.png` exported from Photoshop with the
 smart object replaced by the named artwork (File → Export → PNG, 100%).
 
-`fixtures.json` maps template + artwork + fit mode to its expected file.
+`fixtures.json` maps template + artwork + fit mode to its expected file. Each case:
+
+```json
+{
+  "name": "two-slots",
+  "template": "two-slots.psb",
+  "slots": { "front": { "artwork": "art-square.png", "fit": "cover" }, "back": { "artwork": "art-wide.png" } },
+  "expected": "two-slots.expected.png",
+  "warp": false,
+  "hideLayers": [],
+  "expectWarnings": [],
+  "expectError": null
+}
+```
+
+`fit` defaults to `cover`. `warp: true` allows 1.5% of pixels to differ instead of 0.5%. A case with
+`expectError` passes when the render fails with that `PsdErrorCode`; `expectWarnings` lists warning
+codes that must appear. The cases in `fixtures.json` are a first guess: **edit each case's artwork
+and fit to match what was used for the Photoshop export.**
+
+Run: `node test/golden/fixtures.mjs` (cases whose files are missing are reported as skipped).
 
 ## Needed
 

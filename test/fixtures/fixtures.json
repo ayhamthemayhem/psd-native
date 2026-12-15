@@ -1,0 +1,71 @@
+{
+  "comment": "Golden cases for test/golden/fixtures.mjs. Paths are relative to this folder. slots: slot name -> artwork and fit (cover by default). warp: allows 1.5% instead of 0.5%. expectError: the PsdErrorCode the render must fail with. expectWarnings: warning codes that must appear. Edit the artwork and fit of each case to match what was used for the Photoshop export.",
+  "cases": [
+    {
+      "name": "flat-poster",
+      "template": "flat-poster.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expected": "flat-poster.expected.png"
+    },
+    {
+      "name": "perspective-box",
+      "template": "perspective-box.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expected": "perspective-box.expected.png",
+      "warp": true
+    },
+    {
+      "name": "mug-warp",
+      "template": "mug-warp.psd",
+      "slots": { "default": { "artwork": "art-wide.png", "fit": "cover" } },
+      "expected": "mug-warp.expected.png",
+      "warp": true
+    },
+    {
+      "name": "tshirt-shading",
+      "template": "tshirt-shading.psd",
+      "slots": { "default": { "artwork": "art-transparent.png", "fit": "contain" } },
+      "expected": "tshirt-shading.expected.png"
+    },
+    {
+      "name": "two-slots",
+      "template": "two-slots.psb",
+      "slots": {
+        "front": { "artwork": "art-square.png", "fit": "cover" },
+        "back": { "artwork": "art-wide.png", "fit": "cover" }
+      },
+      "expected": "two-slots.expected.png"
+    },
+    {
+      "name": "masks-opacity",
+      "template": "masks-opacity.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expected": "masks-opacity.expected.png"
+    },
+    {
+      "name": "16bit",
+      "template": "16bit.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expected": "16bit.expected.png"
+    },
+    {
+      "name": "effects",
+      "template": "effects.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expected": "effects.expected.png",
+      "expectWarnings": ["layer_effects_ignored", "adjustment_layer_skipped"]
+    },
+    {
+      "name": "linked-so",
+      "template": "linked-so.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expectError": "smart_object_linked"
+    },
+    {
+      "name": "not-a-psd",
+      "template": "not-a-psd.psd",
+      "slots": { "default": { "artwork": "art-square.png", "fit": "cover" } },
+      "expectError": "not_a_psd"
+    }
+  ]
+}

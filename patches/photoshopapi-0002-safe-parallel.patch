@@ -1,0 +1,566 @@
+diff --git a/PhotoshopAPI/src/Core/Compression/Compress_RLE.h b/PhotoshopAPI/src/Core/Compression/Compress_RLE.h
+index 4c06da9..36db629 100644
+--- a/PhotoshopAPI/src/Core/Compression/Compress_RLE.h
++++ b/PhotoshopAPI/src/Core/Compression/Compress_RLE.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Core/FileIO/Read.h"
+ #include "Core/FileIO/Util.h"
+@@ -320,7 +321,7 @@ std::vector<uint8_t> CompressRLE(std::span<T> uncompressedData, std::span<uint8_
+ 
+     // Compress each scanline while additionally overwriting the compressedDataViews with a properly sized span
+     // rather than aligned to maxScanlineSize
+-    std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](const auto index)
++    psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](const auto index)
+         {
+             compressedDataViews[index] = RLE_Impl::CompressPackBits(uncompressedDataViews[index], compressedDataViews[index]);
+         });
+@@ -340,7 +341,7 @@ std::vector<uint8_t> CompressRLE(std::span<T> uncompressedData, std::span<uint8_
+         }
+         compressedData = std::vector<uint8_t>(totalSize);
+ 
+-        std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](const auto index)
++        psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](const auto index)
+             {
+                 const uint8_t* srcAddress = compressedDataViews[index].data();
+                 uint8_t* dstAddress = compressedData.data() + scanlineOffsets[index];
+@@ -363,7 +364,7 @@ std::vector<uint8_t> CompressRLE(std::span<T> uncompressedData, std::span<uint8_
+         }
+         compressedData = std::vector<uint8_t>(totalSize);
+ 
+-        std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](auto& index)
++        psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](auto& index)
+             {
+                 const uint8_t* srcAddress = compressedDataViews[index].data();
+                 uint8_t* dstAddress = compressedData.data() + scanlineOffsets[index];
+diff --git a/PhotoshopAPI/src/Core/Compression/Compress_ZIP.h b/PhotoshopAPI/src/Core/Compression/Compress_ZIP.h
+index c9835c9..be7381a 100644
+--- a/PhotoshopAPI/src/Core/Compression/Compress_ZIP.h
++++ b/PhotoshopAPI/src/Core/Compression/Compress_ZIP.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ #include "CompressionUtil.h"
+@@ -79,7 +80,7 @@ namespace ZIP_Impl
+ 			// First de-interleave the data to planar byte order, i.e. going from 1234 1234 1234 1234 to 1111 2222 3333 4444
+ 			// We essentially split each scanline into 4 equal parts each holding the first, second, third and fourth of the original bytes
+ 			// We also convert to big endian order which is what is stored on disk
+-			std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](uint32_t y)
++			psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](uint32_t y)
+ 				{
+ 					// Binary view into the whole scanline
+ 					std::span<uint8_t> scanlineView(byteDataView.data() + y * width * sizeof(float32_t), width * sizeof(float32_t));
+@@ -93,7 +94,7 @@ namespace ZIP_Impl
+ 		{
+ 			PSAPI_PROFILE_SCOPE("32-bit binary prediction encode");
+ 			// Perform the prediction encoding of the data, keep in mind that this is done byte by byte
+-			std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(),
++			psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(),
+ 				[&](uint32_t y)
+ 				{
+ 					// Generate a non-overlapping view of each row of the data
+diff --git a/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h b/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
+index b7eb44f..8971ae6 100644
+--- a/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
++++ b/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ #include "Core/FileIO/Util.h"
+@@ -209,7 +210,7 @@ void DecompressRLE(ByteStream& stream, std::span<T> buffer, uint64_t offset, con
+     {
+         PSAPI_PROFILE_SCOPE("DecompressPackBits");
+         // Decompress using the PackBits algorithm
+-        std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](auto index)
++        psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](auto index)
+             {
+ #ifdef __AVX2__
+                 RLE_Impl::DecompressPackBitsAVX2<T>(compressedDataSpans[index], decompressedDataSpans[index]);
+diff --git a/PhotoshopAPI/src/Core/Compression/Decompress_ZIP.h b/PhotoshopAPI/src/Core/Compression/Decompress_ZIP.h
+index 3067408..b93d4f7 100644
+--- a/PhotoshopAPI/src/Core/Compression/Decompress_ZIP.h
++++ b/PhotoshopAPI/src/Core/Compression/Decompress_ZIP.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ #include "Core/Endian/EndianByteSwap.h"
+@@ -84,7 +85,7 @@ namespace ZIP_Impl
+ 		std::vector<uint32_t> verticalIter = createVerticalImageIterator(height);
+ 
+ 		// Perform prediction decoding per scanline of data in-place
+-		std::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(),
++		psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(),
+ 			[&](uint32_t y)
+ 			{
+ 				for (uint64_t x = 1; x < width; ++x)
+diff --git a/PhotoshopAPI/src/Core/Endian/EndianByteSwapArr.h b/PhotoshopAPI/src/Core/Endian/EndianByteSwapArr.h
+index 4c765f9..119298b 100644
+--- a/PhotoshopAPI/src/Core/Endian/EndianByteSwapArr.h
++++ b/PhotoshopAPI/src/Core/Endian/EndianByteSwapArr.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Profiling/Perf/Instrumentor.h"
+ #include "EndianByteSwap.h"
+@@ -66,7 +67,7 @@ constexpr bool is_little_endian = (std::endian::native == std::endian::little);
+ 		}
+ 
+ 		// Iterate all the blocks and byteShuffle them in-place
+-		std::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
++		psapi_safe::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
+ 			[](std::span<uint8_t>& cacheSpan)
+ 			{
+ 				for (uint64_t i = 0; i < blockSize; ++i)
+@@ -166,7 +167,7 @@ inline std::vector<uint8_t> endianDecodeBEBinaryArray(std::vector<uint8_t>& data
+ 		}
+ 
+ 		// Iterate all the blocks and byteShuffle them in-place
+-		std::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
++		psapi_safe::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
+ 			[](std::span<T>& cacheSpan)
+ 			{
+ 				for (uint64_t i = 0; i < blockSize; ++i)
+@@ -247,7 +248,7 @@ void endianDecodeBEArray(std::span<T> data)
+ 	}
+ 
+ 	// Iterate all the blocks and byteShuffle them in-place
+-	std::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
++	psapi_safe::for_each(std::execution::par, cacheTemporary.begin(), cacheTemporary.end(),
+ 		[](std::span<T>& cacheSpan)
+ 		{
+ 			for (uint64_t i = 0; i < blockSize; ++i)
+@@ -329,7 +330,7 @@ inline void endianDecodeBEArray<uint8_t>([[maybe_unused]] std::span<uint8_t> dat
+ 		}
+ 
+ 		// Iterate all the blocks and byteShuffle them in-place
+-		std::for_each(std::execution::par_unseq, cacheTemporary.begin(), cacheTemporary.end(),
++		psapi_safe::for_each(std::execution::par_unseq, cacheTemporary.begin(), cacheTemporary.end(),
+ 			[](std::span<T>& cacheSpan)
+ 			{
+ 				for (uint64_t i = 0; i < blockSize; ++i)
+diff --git a/PhotoshopAPI/src/Core/Geometry/BezierSurface.h b/PhotoshopAPI/src/Core/Geometry/BezierSurface.h
+index f6e2305..a987285 100644
+--- a/PhotoshopAPI/src/Core/Geometry/BezierSurface.h
++++ b/PhotoshopAPI/src/Core/Geometry/BezierSurface.h
+@@ -1,6 +1,7 @@
+ ﻿#pragma once
+ 
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ 
+@@ -220,7 +221,7 @@ namespace Geometry
+             std::vector<Vertex<double>> vertices(divisions_x * divisions_y);
+             {
+                 PSAPI_PROFILE_SCOPE("EvaluateBezier");
+-                std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<double>& vertex)
++                psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<double>& vertex)
+                     {
+                         // Calculate the index of the vertex in the 2D grid
+                         size_t index = &vertex - vertices.data();
+diff --git a/PhotoshopAPI/src/Core/Geometry/MeshOperations.h b/PhotoshopAPI/src/Core/Geometry/MeshOperations.h
+index 7dcfc7a..1b0397e 100644
+--- a/PhotoshopAPI/src/Core/Geometry/MeshOperations.h
++++ b/PhotoshopAPI/src/Core/Geometry/MeshOperations.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ #include <vector>
+@@ -54,7 +55,7 @@ namespace Geometry
+         template<typename T>
+         void move(std::vector<Point2D<T>>& points, Point2D<T> offset)
+         {
+-            std::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
++            psapi_safe::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
+                 {
+                     point.x += offset.x;
+                     point.y += offset.y;
+@@ -68,7 +69,7 @@ namespace Geometry
+         template<typename T>
+         void move(std::vector<Vertex<T>>& vertices, Point2D<T> offset)
+         {
+-            std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
++            psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
+                 {
+                     vertex.point().x += offset.x;
+                     vertex.point().y += offset.y;
+@@ -86,7 +87,7 @@ namespace Geometry
+             double cos_theta = std::cos(angle);
+             double sin_theta = std::sin(angle);
+ 
+-            std::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
++            psapi_safe::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
+                 {
+                     T x = point.x - center.x;
+                     T y = point.y - center.y;
+@@ -112,7 +113,7 @@ namespace Geometry
+             double cos_theta = std::cos(angle);
+             double sin_theta = std::sin(angle);
+ 
+-            std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
++            psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
+                 {
+                     T x = vertex.point().x - center.x;
+                     T y = vertex.point().y - center.y;
+@@ -135,7 +136,7 @@ namespace Geometry
+         template<typename T>
+         void scale(std::vector<Point2D<T>>& points, double factor, Point2D<T> center)
+         {
+-            std::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
++            psapi_safe::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
+                 {
+                     T x = point.x - center.x;
+                     T y = point.y - center.y;
+@@ -154,7 +155,7 @@ namespace Geometry
+         template<typename T>
+         void scale(std::vector<Vertex<T>>& vertices, double factor, Point2D<T> center)
+         {
+-            std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
++            psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
+                 {
+                     T x = vertex.point().x - center.x;
+                     T y = vertex.point().y - center.y;
+@@ -173,7 +174,7 @@ namespace Geometry
+         template<typename T>
+         void scale(std::vector<Point2D<T>>& points, Point2D<T> scalar, Point2D<T> center)
+         {
+-            std::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
++            psapi_safe::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
+                 {
+                     T x = point.x - center.x;
+                     T y = point.y - center.y;
+@@ -192,7 +193,7 @@ namespace Geometry
+         template<typename T>
+         void scale(std::vector<Vertex<T>>& vertices, Point2D<T> scalar, Point2D<T> center)
+         {
+-            std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
++            psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
+                 {
+                     T x = vertex.point().x - center.x;
+                     T y = vertex.point().y - center.y;
+@@ -214,7 +215,7 @@ namespace Geometry
+         {
+             bool zero_division = false;
+ 
+-            std::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
++            psapi_safe::for_each(std::execution::par_unseq, points.begin(), points.end(), [&](Point2D<T>& point)
+                 {
+                     // Convert to homogeneous coordinates
+                     Eigen::Matrix<T, 3, 1> homogenous_points;
+@@ -251,7 +252,7 @@ namespace Geometry
+         {
+             bool zero_division = false;
+ 
+-            std::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
++            psapi_safe::for_each(std::execution::par_unseq, vertices.begin(), vertices.end(), [&](Vertex<T>& vertex)
+                 {
+                     Point2D<T> point = vertex.point();
+ 
+diff --git a/PhotoshopAPI/src/Core/Render/Composite.h b/PhotoshopAPI/src/Core/Render/Composite.h
+index e56a48d..38c9668 100644
+--- a/PhotoshopAPI/src/Core/Render/Composite.h
++++ b/PhotoshopAPI/src/Core/Render/Composite.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ 
+@@ -220,7 +221,7 @@ namespace Composite
+ 					const auto layer_channel = layer.channels.at(_index);
+ 
+ 					// Iterate the channels and apply the kernel.
+-					std::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
++					psapi_safe::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
+ 						{
+ 							for (auto x : horizontal_iter)
+ 							{
+@@ -257,7 +258,7 @@ namespace Composite
+ 					}
+ 
+ 					// Apply the alpha compositing as the last step.
+-					std::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
++					psapi_safe::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
+ 						{
+ 							for (auto x : horizontal_iter)
+ 							{
+diff --git a/PhotoshopAPI/src/Core/Render/Deinterleave.h b/PhotoshopAPI/src/Core/Render/Deinterleave.h
+index 7b2627b..a2a91a1 100644
+--- a/PhotoshopAPI/src/Core/Render/Deinterleave.h
++++ b/PhotoshopAPI/src/Core/Render/Deinterleave.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ 
+@@ -66,7 +67,7 @@ namespace Render
+ 		// Perform deinterleaving
+ 		const std::size_t spans_size = spans.size();
+ 		auto indices = std::views::iota(static_cast<std::size_t>(0), spans.front().size());
+-		std::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&](auto idx)
++		psapi_safe::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&](auto idx)
+ 			{
+ 				const std::size_t interleaved_base_idx = idx * spans_size;
+ 				for (std::size_t i = 0; i < spans_size; ++i)
+@@ -116,7 +117,7 @@ namespace Render
+ 		// Perform deinterleaving
+ 		const std::size_t spans_size = channel_spans.size();
+ 		auto indices = std::views::iota(static_cast<std::size_t>(0), channel_spans.front().size());
+-		std::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&](auto idx)
++		psapi_safe::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&](auto idx)
+ 			{
+ 				const std::size_t interleaved_base_idx = idx * spans_size;
+ 				for (std::size_t i = 0; i < spans_size; ++i)
+@@ -160,7 +161,7 @@ namespace Render
+ 
+ 		// Allocate vectors for each channel
+ 		std::vector<std::vector<T>> channels(num_channels);
+-		std::for_each(std::execution::par_unseq, channels.begin(), channels.end(), [channel_size](std::vector<T>& channel)
++		psapi_safe::for_each(std::execution::par_unseq, channels.begin(), channels.end(), [channel_size](std::vector<T>& channel)
+ 			{
+ 				channel = std::vector<T>(channel_size);
+ 			});
+diff --git a/PhotoshopAPI/src/Core/Render/ImageBuffer.h b/PhotoshopAPI/src/Core/Render/ImageBuffer.h
+index d90bd2e..f2e388e 100644
+--- a/PhotoshopAPI/src/Core/Render/ImageBuffer.h
++++ b/PhotoshopAPI/src/Core/Render/ImageBuffer.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ #include <vector>
+@@ -853,7 +854,7 @@ namespace Render
+                     auto horizontal_iter = std::views::iota(min_x, max_x);
+                     const auto alpha_width = this->alpha().width;
+ 
+-                    std::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
++                    psapi_safe::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](size_t y)
+                         {
+                             for (auto x : horizontal_iter)
+                             {
+@@ -874,7 +875,7 @@ namespace Render
+             // Apply the opacity
+             if (this->metadata.opacity != 1.0f)
+             {
+-                std::for_each(std::execution::par_unseq, _alpha.begin(), _alpha.end(), [&](auto& value)
++                psapi_safe::for_each(std::execution::par_unseq, _alpha.begin(), _alpha.end(), [&](auto& value)
+                     {
+                         value = value * this->metadata.opacity;
+                     });
+diff --git a/PhotoshopAPI/src/Core/Render/Interleave.h b/PhotoshopAPI/src/Core/Render/Interleave.h
+index ac4639e..52a39ab 100644
+--- a/PhotoshopAPI/src/Core/Render/Interleave.h
++++ b/PhotoshopAPI/src/Core/Render/Interleave.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Logger.h"
+ #include "Util/Profiling/Perf/Instrumentor.h"
+@@ -65,7 +66,7 @@ namespace Render
+ 		}
+ 
+ 		auto indices = std::views::iota(static_cast<std::size_t>(0), first.size());
+-		std::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&buffer, &spans, &first](auto idx)
++		psapi_safe::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&buffer, &spans, &first](auto idx)
+ 			{
+ 				const std::size_t start_idx = spans.size() * idx;
+ 				for (size_t i = 0; i < spans.size(); ++i)
+@@ -144,7 +145,7 @@ namespace Render
+ 		}
+ 
+ 		auto indices = std::views::iota(static_cast<std::size_t>(0), spans.front().size());
+-		std::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&buffer, &spans](auto idx)
++		psapi_safe::for_each(std::execution::par_unseq, indices.begin(), indices.end(), [&buffer, &spans](auto idx)
+ 			{
+ 				const std::size_t start_idx = spans.size() * idx;
+ 				for (size_t i = 0; i < spans.size(); ++i)
+diff --git a/PhotoshopAPI/src/Core/Warp/SmartObjectWarp.h b/PhotoshopAPI/src/Core/Warp/SmartObjectWarp.h
+index 4ce2c0b..89ed66e 100644
+--- a/PhotoshopAPI/src/Core/Warp/SmartObjectWarp.h
++++ b/PhotoshopAPI/src/Core/Warp/SmartObjectWarp.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ #include "Core/Struct/DescriptorStructure.h"
+@@ -109,7 +110,7 @@ namespace SmartObject
+ 			size_t max_x = static_cast<size_t>(std::min<double>(std::round(bbox.maximum.x), static_cast<double>(buffer.width - 1)));
+ 
+ 			auto vertical_iter = std::views::iota(min_y, max_y);
+-			std::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](const size_t y)
++			psapi_safe::for_each(std::execution::par_unseq, vertical_iter.begin(), vertical_iter.end(), [&](const size_t y)
+ 				{
+ 					constexpr double failure_condition = -1.0f;
+ 					constexpr T max_t = std::is_same_v<T, float32_t> ? static_cast<T>(1) : std::numeric_limits<T>::max();
+diff --git a/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageDataMixins.h b/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageDataMixins.h
+index 488174c..ffaf7d1 100644
+--- a/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageDataMixins.h
++++ b/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageDataMixins.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ #include "MaskDataMixin.h"
+@@ -331,7 +332,7 @@ protected:
+ 
+ 		std::mutex img_data_mutex;
+ 
+-		std::for_each(std::execution::par_unseq, keys.begin(), keys.end(), [&](auto key) 
++		psapi_safe::for_each(std::execution::par_unseq, keys.begin(), keys.end(), [&](auto key) 
+ 			{
+ 				auto vec = std::vector<T>(data_size);
+ 				std::lock_guard<std::mutex> lock(img_data_mutex);
+diff --git a/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageLayer.h b/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageLayer.h
+index f4337c6..2984c6b 100644
+--- a/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageLayer.h
++++ b/PhotoshopAPI/src/LayeredFile/LayerTypes/ImageLayer.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ #include "Util/Enum.h"
+ #include "Layer.h"
+@@ -427,7 +428,7 @@ protected:
+ 
+ 		// Allocate image data and then fill it by decompressing in parallel
+ 		data_type data = WritableImageDataMixin<T>::parallel_alloc_image_data(_channel_indices, channel_size);
+-		std::for_each(std::execution::par_unseq, data.begin(), data.end(), [&](auto& pair)
++		psapi_safe::for_each(std::execution::par_unseq, data.begin(), data.end(), [&](auto& pair)
+ 			{
+ 				auto& [key, channel_buffer] = pair;
+ 				auto idinfo = Enum::toChannelIDInfo(key, Layer<T>::m_ColorMode);
+diff --git a/PhotoshopAPI/src/LayeredFile/LinkedData/LinkedLayerData.h b/PhotoshopAPI/src/LayeredFile/LinkedData/LinkedLayerData.h
+index 18a14ba..c77ef92 100644
+--- a/PhotoshopAPI/src/LayeredFile/LinkedData/LinkedLayerData.h
++++ b/PhotoshopAPI/src/LayeredFile/LinkedData/LinkedLayerData.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ 
++#include "Util/SafeParallel.h"
+ #include "Macros.h"
+ 
+ #include "PsdPsbReader.h"
+@@ -164,7 +165,7 @@ struct LinkedLayerData
+ 		data_type out;
+ 		std::mutex mutex;
+ 
+-		std::for_each(std::execution::par_unseq , m_ImageData.begin(), m_ImageData.end(), [&](const auto& pair)
++		psapi_safe::for_each(std::execution::par_unseq, m_ImageData.begin(), m_ImageData.end(), [&](const auto& pair)
+ 			{
+ 				const auto& key = pair.first;
+ 				const auto& channel = pair.second;
+@@ -402,7 +403,7 @@ private:
+ 
+ 		/// Extract the image data and store it in our m_ImageData
+ 		std::mutex insertion_mutex;
+-		std::for_each(std::execution::par_unseq, channelnames.begin(), channelnames.end(), [&](auto name)
++		psapi_safe::for_each(std::execution::par_unseq, channelnames.begin(), channelnames.end(), [&](auto name)
+ 			{
+ 				/// Extract all indices from 0-2 as these will represent our RGB channels,
+ 				/// we handle alpha separately
+diff --git a/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp b/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp
+index 5b747ae..fa2df55 100644
+--- a/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp
++++ b/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp
+@@ -1,3 +1,4 @@
++#include "Util/SafeParallel.h"
+ #include "LayerAndMaskInformation.h"
+ 
+ #include "FileHeader.h"
+@@ -1018,7 +1019,7 @@ void LayerInfo::read(File& document, const FileHeader& header, ProgressCallback&
+ 
+ 	// Read the Channel Image Instances
+ 	std::vector<ChannelImageData> localResults(m_LayerRecords.size());
+-	std::for_each(std::execution::par, m_LayerRecords.begin(), m_LayerRecords.end(), [&](const LayerRecord& layerRecord)
++	psapi_safe::for_each(std::execution::par, m_LayerRecords.begin(), m_LayerRecords.end(), [&](const LayerRecord& layerRecord)
+ 	{
+ 		callback.setTask("Reading Layer: " + std::string(layerRecord.m_LayerName.getString()));
+ 		size_t index = &layerRecord - &m_LayerRecords[0];
+@@ -1121,7 +1122,7 @@ void LayerInfo::write(File& document, const FileHeader& header, ProgressCallback
+ 	WriteBinaryData(document, static_cast<int16_t>(m_LayerRecords.size()));
+ 
+ 	// Loop over the individual layers and compress them while also storing the channel information
+-	std::for_each(std::execution::par, m_ChannelImageData.begin(), m_ChannelImageData.end(),
++	psapi_safe::for_each(std::execution::par, m_ChannelImageData.begin(), m_ChannelImageData.end(),
+ 		[&](ChannelImageData& channel)
+ 		{
+ 			// Get a unique index for each of the layers to compress them in random order
+diff --git a/PhotoshopAPI/src/Util/SafeParallel.h b/PhotoshopAPI/src/Util/SafeParallel.h
+new file mode 100644
+index 0000000..c930a29
+--- /dev/null
++++ b/PhotoshopAPI/src/Util/SafeParallel.h
+@@ -0,0 +1,42 @@
++#pragma once
++
++// psd-native patch: an exception-safe stand-in for std::for_each(policy, ...).
++//
++// With any standard execution policy, an exception that leaves the loop body calls
++// std::terminate. PhotoshopAPI throws from inside parallel loops (e.g. DecompressRLE on a damaged
++// channel), which would abort the host process. This runs the body under std::execution::par,
++// keeps the first exception, skips the remaining items, and rethrows it on the calling thread.
++// (par rather than par_unseq: the body may lock a mutex, which par_unseq doesn't allow.)
++
++#include <algorithm>
++#include <atomic>
++#include <exception>
++#include <execution>
++#include <mutex>
++#include <utility>
++
++namespace psapi_safe
++{
++	template <class Policy, class It, class Fn>
++	void for_each(Policy&&, It first, It last, Fn&& fn)
++	{
++		std::exception_ptr error;
++		std::mutex error_mutex;
++		std::atomic<bool> failed{ false };
++		std::for_each(std::execution::par, first, last, [&](auto&& item)
++			{
++				if (failed.load(std::memory_order_relaxed)) return;
++				try
++				{
++					fn(std::forward<decltype(item)>(item));
++				}
++				catch (...)
++				{
++					std::lock_guard<std::mutex> lock(error_mutex);
++					if (!error) error = std::current_exception();
++					failed.store(true, std::memory_order_relaxed);
++				}
++			});
++		if (error) std::rethrow_exception(error);
++	}
++}

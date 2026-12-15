@@ -11,6 +11,14 @@
 //   psd_cli extract <file.psd> <layer> <out.png> [--original]
 //       Write a layer's pixels (or, with --original, a smart object's original content) to PNG.
 //
+//   psd_cli inspect <file.psd>
+//       psdnative::inspect(): size, bit depth, slots, warnings.
+//
+//   psd_cli render <file.psd> <art.png|-> <out.png> [--slot name] [--fit cover|contain|stretch]
+//                  [--bg r,g,b,a] [--hide layer/path]...
+//       psdnative::render(): replace the slot (default "default") with the artwork, or nothing
+//       with "-", composite, write 8-bit RGBA PNG.
+//
 //   --canvas (any command that writes a layer): place the layer on a transparent canvas the size
 //   of the document, at its position, instead of writing it cropped to its bounds.
 //
@@ -25,8 +33,16 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include "errors.h"
+#include "image_io.h"
+#include "pipeline.h"
+#include "psd_document.h"
+#include "composite.h"
+#include "blend.h"
+
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -289,7 +305,172 @@ int dispatch(int argc, char** argv) {
 
 }  // namespace
 
+void print_warnings(const std::vector<psdnative::Warning>& ws) {
+  for (const auto& w : ws) std::printf("warning: %s  %s  %s\n", w.code.c_str(), w.layer_path.c_str(), w.message.c_str());
+}
+
+void print_tree(const std::vector<psdnative::Node>& nodes, int depth) {
+  // top of the stack first, like the Layers panel
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    const auto& n = *it;
+    std::string extra;
+    if (n.kind == psdnative::Node::Kind::pixels && n.pixels && n.visible) {
+      const auto px = n.pixels();
+      size_t opaque = 0;
+      for (size_t i = 3; i < px.rgba.size(); i += 4) opaque += px.rgba[i] > 0.0f;
+      char b[160];
+      std::snprintf(b, sizeof b, " px=[%d,%d %ux%u nonzero-alpha=%zu]", px.x, px.y, px.width, px.height, opaque);
+      extra += b;
+      if (!px.rgba.empty()) {
+        std::snprintf(b, sizeof b, " first=(%.3f %.3f %.3f %.3f)", px.rgba[0], px.rgba[1], px.rgba[2], px.rgba[3]);
+        extra += b;
+      }
+    }
+    if (n.mask) {
+      if (auto m = n.mask()) {
+        char b[120];
+        std::snprintf(b, sizeof b, " mask=[%d,%d %ux%u outside=%.2f]", m->x, m->y, m->width, m->height, m->outside);
+        extra += b;
+      }
+    }
+    std::printf("%*s%s %-28s %s blend=%s op=%.2f fill=%.2f%s%s%s\n", depth * 2, "",
+                n.kind == psdnative::Node::Kind::group ? "[G]" : "[L]", n.path.c_str(), n.visible ? "vis" : "HID",
+                std::string(psdnative::blend_mode_name(n.blend)).c_str(), n.opacity, n.fill, n.clipped ? " CLIP" : "",
+                n.blend_clipped_as_group ? "" : " clbl=0", extra.c_str());
+    if (n.kind == psdnative::Node::Kind::group) print_tree(n.children, depth + 1);
+  }
+}
+
+// Writes each pixel node's own pixels (straight RGBA, 8-bit, its own bounds) to dir/<n>.png and
+// lists them in dir/index.txt as "<n> <x> <y> <path>".
+void dump_nodes(const std::vector<psdnative::Node>& nodes, const std::string& dir, int& counter, std::FILE* index) {
+  for (const auto& n : nodes) {
+    if (n.kind == psdnative::Node::Kind::group) {
+      dump_nodes(n.children, dir, counter, index);
+      continue;
+    }
+    if (!n.pixels) continue;
+    const auto px = n.pixels();
+    if (px.width == 0 || px.height == 0 || px.rgba.empty()) continue;
+    std::vector<uint8_t> rgba(px.rgba.size());
+    for (size_t i = 0; i < rgba.size(); ++i) rgba[i] = uint8_t(std::lround(std::clamp(px.rgba[i], 0.0f, 1.0f) * 255.0f));
+    const int id = counter++;
+    psdnative::write_png_rgba8(dir + "/" + std::to_string(id) + ".png", rgba.data(), px.width, px.height);
+    std::fprintf(index, "%d %d %d %s\n", id, px.x, px.y, n.path.c_str());
+  }
+}
+
+// tree <file> [--self-replace] [--dump <dir>]
+int cmd_tree(int argc, char** argv) {
+  auto doc = psdnative::PsdDocument::open(argv[2], psdnative::Limits{});
+  std::string dump;
+  for (int i = 3; i < argc; ++i) {
+    const std::string k = argv[i];
+    if (k == "--self-replace") doc->rerender_smart_objects();
+    else if (k == "--dump" && i + 1 < argc) dump = argv[++i];
+    else throw std::runtime_error("unknown option " + k);
+  }
+  std::vector<psdnative::Warning> warnings;
+  const auto tree = doc->composite_tree({}, warnings);
+  if (!dump.empty()) {
+    std::filesystem::create_directories(dump);
+    std::FILE* index = std::fopen((dump + "/index.txt").c_str(), "w");
+    if (!index) throw std::runtime_error("can't write " + dump + "/index.txt");
+    int counter = 0;
+    dump_nodes(tree, dump, counter, index);
+    std::fclose(index);
+    std::printf("dumped %d layers to %s\n", counter, dump.c_str());
+    return 0;
+  }
+  print_tree(tree, 0);
+  print_warnings(warnings);
+  return 0;
+}
+
+int cmd_inspect(const std::string& path) {
+  const auto r = psdnative::inspect(path, {});
+  std::printf("size: %ux%u  bitDepth: %d\n", r.width, r.height, r.bit_depth);
+  for (const auto& s : r.slots) {
+    std::printf("slot: %-12s %ux%u  %s\n", s.name.c_str(), s.width, s.height, s.layer_path.c_str());
+  }
+  print_warnings(r.warnings);
+  return 0;
+}
+
+// render <file> <art|-> <out.png> [--slot s] [--fit f] [--bg r,g,b,a] [--hide path]...
+//        [--slot-art name=path[@fit]]... [--self-replace]
+// <art> goes into slot --slot (default "default"); "-" renders the template as is. --slot-art adds
+// more slots.
+int cmd_render(int argc, char** argv) {
+  if (argc < 5) throw std::runtime_error("render needs <file> <art|-> <out.png>");
+  const auto parse_fit = [](const std::string& v) {
+    if (v == "cover") return psdnative::FitMode::cover;
+    if (v == "contain") return psdnative::FitMode::contain;
+    if (v == "stretch") return psdnative::FitMode::stretch;
+    throw std::runtime_error("unknown fit " + v);
+  };
+  psdnative::RenderRequest req;
+  req.template_path = argv[2];
+  const std::string art = argv[3], out = argv[4];
+  psdnative::SlotInput in;
+  in.artwork_path = art;
+  std::string slot = "default";
+  for (int i = 5; i < argc; ++i) {
+    const std::string k = argv[i];
+    if (k == "--self-replace") {  // flag
+      req.self_replace = true;
+      continue;
+    }
+    if (i + 1 >= argc) throw std::runtime_error("option " + k + " needs a value");
+    const std::string v = argv[++i];
+    if (k == "--slot") slot = v;
+    else if (k == "--fit") in.fit = parse_fit(v);
+    else if (k == "--hide") req.hide_layers.push_back(v);
+    else if (k == "--bg") {
+      unsigned r = 0, g = 0, b = 0, a = 0;
+      std::sscanf(v.c_str(), "%u,%u,%u,%u", &r, &g, &b, &a);
+      in.background = {uint8_t(r), uint8_t(g), uint8_t(b), uint8_t(a)};
+    } else if (k == "--slot-art") {
+      const size_t eq = v.find('=');
+      if (eq == std::string::npos) throw std::runtime_error("--slot-art needs name=path[@fit]");
+      psdnative::SlotInput extra;
+      std::string path = v.substr(eq + 1);
+      if (const size_t at = path.rfind('@'); at != std::string::npos) {
+        const std::string fit = path.substr(at + 1);
+        if (fit == "cover" || fit == "contain" || fit == "stretch") {  // else '@' is part of the path
+          extra.fit = parse_fit(fit);
+          path.resize(at);
+        }
+      }
+      extra.artwork_path = path;
+      req.slots.emplace_back(v.substr(0, eq), extra);
+    } else throw std::runtime_error("unknown option " + k);
+  }
+  if (art != "-") req.slots.emplace_back(slot, in);
+  if (req.slots.empty()) req.require_slot = false;  // composite as-is
+  const auto r = psdnative::render(req);
+  psdnative::write_png_rgba8(out, r.rgba.data(), r.width, r.height);
+  std::printf("rendered %ux%u  load=%.1fms replace=%.1fms composite=%.1fms -> %s\n", r.width, r.height, r.load_ms,
+              r.replace_ms, r.composite_ms, out.c_str());
+  print_warnings(r.warnings);
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc >= 3 && (std::string(argv[1]) == "inspect" || std::string(argv[1]) == "render" || std::string(argv[1]) == "tree")) {
+    try {
+      const std::string cmd = argv[1];
+      if (cmd == "tree") return cmd_tree(argc, argv);
+      return cmd == "inspect" ? cmd_inspect(argv[2]) : cmd_render(argc, argv);
+    } catch (const psdnative::PsdError& e) {
+      std::fprintf(stderr, "error: %s: %s%s%s\n", psdnative::to_string(e.code()), e.what(),
+                   e.layer_path().empty() ? "" : " at ", e.layer_path().c_str());
+      return 1;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "error: internal: %s\n", e.what());
+      return 1;
+    }
+  }
   {
     int w = 1;
     for (int r = 1; r < argc; ++r) {

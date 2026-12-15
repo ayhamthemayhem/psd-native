@@ -1,0 +1,20 @@
+diff --git a/PhotoshopAPI/src/Util/Enum.h b/PhotoshopAPI/src/Util/Enum.h
+index 08d71f0..fbb512a 100644
+--- a/PhotoshopAPI/src/Util/Enum.h
++++ b/PhotoshopAPI/src/Util/Enum.h
+@@ -814,6 +814,7 @@ namespace Enum
+ 		lrBlendClippingElements,
+ 		lrBlendInteriorElements,
+ 		lrKnockoutSetting,
++		lrTransparencyShapesLayer,	// psd-native patch: 'tsly', Transparency Shapes Layer blending option
+ 		lrProtectedSetting,
+ 		lrSheetColorSetting,
+ 		lrReferencePoint,
+@@ -894,6 +895,7 @@ namespace Enum
+ 			{"clbl", TaggedBlockKey::lrBlendClippingElements},
+ 			{"infx", TaggedBlockKey::lrBlendInteriorElements},
+ 			{"knko", TaggedBlockKey::lrKnockoutSetting},
++			{"tsly", TaggedBlockKey::lrTransparencyShapesLayer},	// psd-native patch
+ 			{"lspf", TaggedBlockKey::lrProtectedSetting},
+ 			{"lclr", TaggedBlockKey::lrSheetColorSetting},
+ 			{"fxrp", TaggedBlockKey::lrReferencePoint},

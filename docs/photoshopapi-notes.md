@@ -16,14 +16,17 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | Why our own `vcpkg.json` | (1) **fmt 11.0.2 (the submodule's pin) does not compile under Apple Clang 21**: OpenImageIO links `fmt::fmt-header-only`, which sets `FMT_HEADER_ONLY=1`, and `fmt/format-inl.h` then fails with "call to consteval function ... is not a constant expression". fmt 11.2.0 compiles. (2) `openimageio[webp]` so artwork can be WebP (the default port reads PNG, JPEG, TIFF, EXR, not WebP). Same baseline (`e3ed418`, 2025-10-31) and other overrides as the submodule. **Re-check both when bumping the submodule.** |
 | Triplets | `cmake/triplets/{arm64-osx,x64-linux,arm64-linux}-psd.cmake`: static, release-only (halves the dependency build), macOS deployment target 13.5. Picked from `uname -m` in `CMakeLists.txt`. |
 | Flags it adds (PUBLIC) | `-O3`; `-fexperimental-library` on AppleClang (for `std::execution`); **`-mavx2` on x86-64 when the compiler accepts it**, so the linux-x64 binary needs an AVX2 CPU (Intel Haswell / AMD Excavator, 2013+). |
+| `libc++experimental.a` (macOS) | `-fexperimental-library` links Xcode's static `libc++experimental.a` (the PSTL / libdispatch backend), which the linker reports as "built for newer macOS (27.2) than being linked (13.5)". To check in step 8: run the darwin-arm64 prebuild on the oldest macOS we claim (13.5), or raise the deployment target. |
 | PIC | The target sets `POSITION_INDEPENDENT_CODE` on itself and on `blosc2_static`; we also set `CMAKE_POSITION_INDEPENDENT_CODE ON` globally. |
 | Build time (Apple M5 Pro, 18 cores) | vcpkg dependencies cold: **86 s** with the release-only triplet (148 s with the default debug+release triplet). PhotoshopAPI + spike: ~25 s. vcpkg's binary cache (`~/.cache/vcpkg/archives`) makes later configures take seconds. |
 | Noise | CMake 4 deprecation warning from `thirdparty/mio`; libc++ PSTL "loop not vectorized" warnings. Harmless. |
 
 ## Library-internal threading
 
-- 16 source files use `std::execution::par` / `par_unseq` (channel compression, warp rendering,
-  OpenImageIO decode). On macOS, libc++'s PSTL backend is **libdispatch (GCD)**, which uses every
+- 16 source files use `std::execution::par` / `par_unseq` (channel compression and decompression,
+  OpenImageIO decode; also PhotoshopAPI's warp renderer, which the core no longer calls).
+  **An exception thrown inside such a loop calls `std::terminate`**; patch 0002 makes them safe
+  (see `patches/README.md`). On macOS, libc++'s PSTL backend is **libdispatch (GCD)**, which uses every
   core and isn't capped by us. On Linux, libstdc++ uses TBB if its headers are present, otherwise
   runs serially (to confirm in step 7).
 - Channels are stored compressed in memory with blosc2 (`compressed-image`), which has its own
@@ -37,7 +40,8 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 `PSAPI_LOG_ERROR` prints the message **and then throws `std::runtime_error(message)`**; this is how
 most library errors surface. `PSAPI_SET_SEVERITY_ERROR` (call once) silences info and warnings;
 errors are still echoed to stdout once before the throw. Setting a severity above `Error` would
-also stop the throw, so don't.
+also stop the throw, so don't. Patch 0001 adds `Logger::setQuiet(true)`, which stops the echo
+(the throw is unchanged); the core calls it once before the first load.
 
 ## Confirmed API (v0.9.1)
 
@@ -85,12 +89,13 @@ Effects keys: `lfx2` → `TaggedBlockKey::lrObjectBasedFXInfo`, `lrFX` → `fxLa
 
 | Name | Notes |
 | --- | --- |
-| `replace(path, link_externally = false)` | Inserts the file as new linked data and **keeps transform and warp**. It rescales the warp points by new-size ÷ old-size, so **fit the artwork to `original_width()` × `original_height()` first** to keep the slot geometry exact. Reads the whole file into memory, so the temp file can be deleted right after. |
-| `original_width()`, `original_height()` | Size of the linked content. |
+| `replace(path, link_externally = false)` | Inserts the file as new linked data and keeps transform and warp (it rescales the warp points by new-size ÷ old-size). **No longer used**: the core renders the warp itself (see below), so nothing is written to disk. |
+| `original_width()`, `original_height()` | Size of the linked content. Artwork is fitted to this size. |
 | `linked_externally()` | true when the content is a file on disk (`LinkedLayerType::external`), not embedded. |
-| `filename()`, `hash()`, `filepath()` | `filename()` is empty for layers read from a file. |
-| `get_image_data()` / `get_channel()` | **Re-renders through PhotoshopAPI's warp engine**, layer-sized (`width() × height()`) at `top_left_x/y()`. See quirks. |
-| `get_original_image_data()` | Full-resolution content. |
+| `filename()`, `hash()`, `filepath()` | `filename()` is empty for layers read from a file. Instances of one content share `hash()`. |
+| `get_image_data()` / `get_channel()` | Re-renders through PhotoshopAPI's warp engine, layer-sized (`width() × height()`) at `top_left_x/y()`. Slow (see quirks); not used by the core. |
+| `get_original_image_data()` | Full-resolution content. Throws for externally linked content. For embedded `.psd`/`.psb` content it is the embedded file's composite, which is a **white placeholder** when that file was saved without "Maximize compatibility". |
+| `warp()` → `SmartObject::Warp`; `warp().surface()` → `Geometry::BezierSurface` | The surface already includes the affine and perspective (non-affine) transforms (`get_transformed_source_points()`). `BezierSurface::bias_uv(u, v)` then `evaluate(u', v')` gives the canvas position of content UV (u, v); `bias_uv` handles quilt slices. |
 | `warp()`, `move()`, `rotate()`, `scale()`, `transform(Eigen::Matrix3d)`, `reset_transform()`, `reset_warp()` | |
 
 Supported transforms: affine, perspective (non-affine), Edit → Transform → Warp (simple and
@@ -100,25 +105,78 @@ Embedded `.psd`/`.psb` content (Photoshop's default when you convert a layer to 
 read by PhotoshopAPI's own mini reader; it throws if the embedded file's bit depth differs from the
 document's.
 
+### Raw layer records (`PhotoshopFile`, read before the layered view)
+
+| Name | Notes |
+| --- | --- |
+| `psapi::File(path)` / `psapi::File(std::vector<uint8_t>)` | Reader over a file or a byte buffer. `ReadBinaryData<T>(file)` reads one big-endian value. |
+| `PhotoshopFile::m_LayerMaskInfo` → `m_LayerInfo` (`LayerInfo`) | `m_LayerRecords` and `m_ChannelImageData`, index-aligned, **top of the panel first**. 16- and 32-bit files: the records are in `m_AdditionalLayerInfo`'s `Lr16TaggedBlock` / `Lr32TaggedBlock` (`m_Data` is a `LayerInfo`). |
+| `LayerRecord::m_Left/m_Top/m_Right/m_Bottom` | The colour and alpha channels' pixel rectangle. |
+| `LayerRecord::m_LayerMaskData` → `m_LayerMask`, `m_VectorMask` (`LayerMask`) | Rectangles, default colour, disabled flag, density and feather (`m_UserMaskDensity` / `m_UserMaskFeather` for a pixel mask, `m_VectorMaskDensity` / `m_VectorMaskFeather` for a vector mask; `std::optional`). With a vector mask, `m_VectorMask` describes channel -2 and `m_LayerMask` the real mask (-3). |
+| `AdditionalLayerInfo::getTaggedBlock<B>(Key)` / `get_tagged_block<B>()` | Look up a tagged block by key or by type. **`BlendFillTaggedBlock` (`iOpa`) is only found by type.** Used: `LrSectionTaggedBlock` (`m_Type == Enum::SectionDivider::BoundingSection` marks a group's end), `Key::lrTypeTool` (text), `lrPlaced`/`lrPlacedData` (smart object), `lrArtboard` (`artb`/`artd`/`abdd`, a descriptor), `lrTransparencyShapesLayer` (`tsly`, patch 0005), `lrBlendClippingElements` (`clbl`). Generic blocks come back as `TaggedBlock` with the raw bytes in `m_Data`. |
+| `ChannelImageData::getChannelIndex(Enum::ChannelIDInfo)` / `extract_image_ptr(id)` | Take a channel (`std::unique_ptr<channel_wrapper>`, compressed in memory) out of the record before the layered view is built. `ChannelIDInfo{Enum::ChannelID::RealUserSuppliedLayerMask, -3}` is the real mask. |
+| `Descriptors::Descriptor::read(file)`, `at<T>(key)`, `get<T>(key, default)`, `contains(key)` | Action descriptors (after a 4-byte version, 16). Artboards: `artboardRect` (`Top `, `Left`, `Btom`, `Rght`), `artboardBackgroundType`, `Clr ` (`Rd  `, `Grn `, `Bl  `). |
+| `Layer::mask_position()` | Mask centre; see quirk 7. |
+| `ImageLayer::channel_indices(bool include_mask)` | Indices present, for the per-channel fallback when `get_image_data()` refuses mismatched channel sizes. |
+
 ## Quirks the core works around
 
 1. **Fill ambiguity.** `fill()` = 0 when the `iOpa` block is missing. The core checks the raw
-   layer record for the block itself.
-2. **Smart object pixels are re-rendered, not read.** On load PhotoshopAPI throws away the
-   pixels Photoshop stored for each smart object, so even untouched smart objects go through its
-   warp engine (close to Photoshop, but not exact; see the gate table). The core captures the
-   stored pixels from the raw records before the layered view is built, and uses them for every
-   smart object it doesn't replace.
-3. **Warp edge colour.** The warp averages 4×4 bilinear samples per pixel and counts misses as 0,
-   in every channel separately. Edge pixels therefore get colour × coverage *and*
-   alpha × coverage, which composites too dark. The core writes **premultiplied** colour into the
-   replacement file and divides by alpha after the render, which is exactly right.
-4. **uint8 truncation.** The warp casts with `static_cast<T>`, not rounding (≈ −0.5 LSB bias in
-   8-bit).
-5. **Text / shape / fill-layer pixels** are only in the protected `m_UnparsedImageData`. Read via
-   the standard member-pointer access idiom from a derived helper (no library patch).
-6. **Indexed colour** files fail to load ("does not contain any layers"). Map to
+   layer record for the block (`get_tagged_block<BlendFillTaggedBlock>()`, by type: the key-based
+   lookup misses it).
+2. **Smart object pixels are re-rendered, not read.** On load PhotoshopAPI throws away the pixels
+   Photoshop stored for each smart object. The core captures the stored pixels (channels 0, 1, 2,
+   -1) from the raw records before the layered view is built and uses them for every smart object
+   it doesn't replace.
+3. **PhotoshopAPI's warp renderer is slow and soft.** Per channel it decompresses the content,
+   does 16 octree mesh lookups per pixel and recompresses the result: ~250 ms for a 320×320
+   smart object, ~1.2 s for 1488×1339. It also blurs 1:1 placements, aliases past 4× shrinking and
+   needs ≥ 40 px content (`mesh()` throws below 2 divisions). The core renders warps itself
+   (`src/warp.cc`): it evaluates `warp().surface()` on a grid (about one cell per 8 canvas pixels),
+   rasterises the triangles with 4×4 coverage samples per pixel and filters the content in
+   premultiplied space — colour samples pulled towards the pixel centre by 1/scale (exact at 1:1),
+   a sharp bicubic pre-shrink (Keys a = −1) when the content is shrunk, mip levels beyond that.
+   20–85× faster, and closer to Photoshop (see step 2 results).
+4. **Text / shape / fill-layer pixels** are only in the protected `m_UnparsedImageData`, and
+   `TextLayer` never takes its channels at all. The core reads the stored channels from the raw
+   records (member-pointer access idiom, no patch).
+5. **Indexed colour** files fail to load ("does not contain any layers"). Map to
    `unsupported_color_mode` from the header before loading.
+6. **16- and 32-bit layer records** live in the `Lr16` / `Lr32` tagged block, not in the layer info
+   section; read records from there for those depths.
+7. **`mask_bbox()` is offset**: its minimum is the mask's centre. The core takes mask rectangles
+   from the raw record (or centre − size / 2).
+8. **Channel -2 vs -3.** With both a vector mask and a pixel mask, -2 is Photoshop's rendering of
+   vector × pixel mask (what Photoshop composites) and -3 is the "real" user mask. The core
+   composites -2 only (patch 0003 decodes both with the right rectangles). Density is not baked
+   into -2; feather is applied by the core.
+9. **Artboards** were parsed as plain layers, dropping everything after them (patch 0004).
+10. **`tsly`** (Transparency Shapes Layer) had no key (patch 0005).
+11. **Damaged channel data** threw inside parallel loops and aborted the process (patch 0002).
+12. **Some files still fail to parse** (mapped to `internal`): psd-tools' `0layers.psd`,
+    `1layer.psd`, `2layers.psd`, `transparentbg-gimp.psd` (GIMP/old writers),
+    `mask-parameters-no-real-channel.psd`, `placedLayer.psd` (`originalPath`),
+    `smart-object-slice.psd` (`nonAffineTransform` descriptor), `group-clipping.psd`
+    (`unordered_map::at`, a clipped group as the clip base).
+
+## Photoshop behaviours measured against stored composites
+
+Each was confirmed by rendering psd-tools' and PhotoshopAPI's test files and comparing with the
+composite Photoshop stored in the file (`test/golden/self-composite.mjs`).
+
+| Behaviour | What Photoshop does |
+| --- | --- |
+| Colour model | Straight-alpha compositing, W3C blend formula (backdrop alpha mixes blend result and source colour). 32-bit: linear light. |
+| Clip groups | Default ("Blend Clipped Layers as Group", `clbl` = 1): clipped layers are composited atop the base inside an isolated group. `clbl` = 0: each clipped layer blends with the backdrop directly, limited to the base's shape. |
+| Transparency Shapes Layer off (`tsly` = 0) | In independent clip mode the clip shape is the base's mask only (everywhere if it has none), not its alpha. |
+| Pass-through group as a clip base | The group is drawn pass-through, then the clipped layers blend atop the result with weight min(1, w / backdrop alpha), w = source alpha × clipped opacity × shape × base opacity. |
+| Group opacity, fill, mask | Pass-through groups lerp against the backdrop by opacity × fill × mask. Isolated groups fold fill × mask into alpha. Group fill multiplies like opacity. |
+| Mask feather | Gaussian with sigma = feather radius (MAE < 0.11/255 against stored composites). Done as three box blurs. |
+| Vivid light | At 0 and 1 the source wins (0 → 0, 1 → 1). |
+| Hard mix | At 0 and 1 the backdrop wins; otherwise a + b ≥ 1. |
+| Color dodge / burn | W3C order at the extremes. |
+| Artboards | Background colour (type 1 white, 2 black, 3 transparent, 4 custom `Clr `) under the content, everything clipped to `artboardRect`. Outside all artboards stays transparent. |
+| Smart object shrinking | Sharper than Catmull-Rom ("Bicubic Sharper"). Against 54 downscaled smart objects (8.4× smaller), Keys a = −1 gave alpha MAE 0.84/255 vs 1.07 for Lanczos-3. |
 
 ## Step 1 gate results
 
@@ -152,4 +210,50 @@ render whose grid follows the original warp cell for cell. `mug-warp.psd` itself
 yet, so these Photoshop-made files stand in for it.
 
 **Performance.** Rendering that warped 1488×1339 layer takes ~1.2 s on the M5 Pro (4 channels ×
-16 mesh lookups per pixel). It will dominate `replaceMs` for large warped slots.
+16 mesh lookups per pixel). It will dominate `replaceMs` for large warped slots. *(Step 2 replaced
+this renderer: the same layer now takes ~150 ms including the 4096² content decode.)*
+
+## Step 2 results
+
+**Ground truth.** The spec fixtures aren't available yet (see `docs/blockers.md`), so step 2 was
+checked against Photoshop's own stored composites in two corpora: PhotoshopAPI's
+`PhotoshopTest/documents` (71 files) and psd-tools' test files (655 files, MIT). Files without a real
+composite (all transparent, or flat white / black / magenta placeholders) are skipped.
+`node test/golden/self-composite.mjs <dir>` renders each template as is (`psd_cli render <psd> -`)
+and compares; pixelmatch threshold 0.1, pass at ≤ 0.5%.
+
+| Corpus | Pass | Fail | Not comparable |
+| --- | ---: | ---: | --- |
+| PhotoshopAPI (71) | 51 | 1 (pattern overlay effect) | 12 CMYK / grayscale / indexed (`unsupported_color_mode`, expected), 7 placeholders |
+| psd-tools (655) | 222 | 320 | 84 errors (69 non-RGB, 7 `no_design_slot`, 8 parse failures, see quirk 12), 20 placeholders, 9 unreadable references |
+
+The psd-tools failures, by cause:
+
+- 165 layer effects and 42 adjustment layers: out of v1 scope; the warnings are emitted.
+- 107 "fill-scaled" special blend modes: color burn, color dodge, linear burn, linear dodge and
+  vivid light with fill < 100%. Photoshop's result is stronger than an alpha mix there. **Known
+  gap**: not implemented (mockup shading layers normally keep fill at 100% and use opacity).
+- 1 dissolve (unsupported; warns).
+- 5 others: `layer_mask_data.psd/.psb` (synthetic; its composite doesn't match its base colour),
+  `mask-density-layervectormask.psd` (vector and pixel mask with different densities; channel -2
+  can't express it), `mask-feather-fill-21.psd` and `mask-feather-fill-selection-21.psd`.
+
+Every RGB blend-mode file passes at 0% except dissolve; every artboard file and every
+clipping-order file without effects passes.
+
+**Smart object replacement.** `--self-replace` re-renders every smart object from its own embedded
+content through the core's warp renderer (the `replace()` path), so the composite must still match:
+
+| File | Stored pixels | Self-replaced |
+| --- | ---: | ---: |
+| `smart_objects_transformed.psd` (11 instances: control, rotation, perspective, simple and quilt warps) | 0% | 0.003% |
+| `PhotoshopExamples/SmartObjects/SmartObject.psd` (4096² content, strong warp) | — | 1.26% (warp limit 1.5%) |
+| psd-tools `rgb-blend-modes.psd` (54 instances shrunk 8.4×, under amplifying modes) | 0.046% | 0.88% |
+
+The other differences are embedded `.psb` content saved without "Maximize compatibility" (its
+composite reads as white, so self-replace can't be compared). End to end: replacing the `@design`
+slot of a renamed copy of `smart_objects_transformed.psd` with the smart object's own content gives
+0.003% mismatch and MAE 0.23/255; artwork with a transparent margin shows no fringe.
+
+**Speed (M5 Pro).** That 11-instance template renders in load 25 ms + replace 45 ms + composite
+3 ms (replace was 2.8 s with PhotoshopAPI's renderer).
