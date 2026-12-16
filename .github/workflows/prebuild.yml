@@ -70,6 +70,14 @@ jobs:
           submodules: recursive
           lfs: true
       - uses: docker/setup-buildx-action@v3
+        # Pull from Google's Docker Hub mirror (same image digests): Docker Hub has refused
+        # pulls from the shared runner addresses ("too many failed login attempts").
+        # BuildKit falls back to docker.io for images the mirror lacks.
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build and test (docker/Dockerfile.build)
         # Layers are cached in the Actions cache: the vcpkg layer only rebuilds when vcpkg.json,
         # the triplets, the pinned ports or the vcpkg checkout (the submodule commit) change.
