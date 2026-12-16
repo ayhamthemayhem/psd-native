@@ -196,9 +196,11 @@ Results were measured against the composites Photoshop stores in its files (gold
 - **Memory** grows with the template: the canvas alone is width × height × 16 bytes (float RGBA;
   a 6000×4000 template needs 384 MB for it), plus the layers and smart objects being drawn. Artwork
   is decoded in strips, so its size barely matters (WebP and EXIF-rotated JPEGs are decoded whole).
-  A 1200×1600 poster render peaks around 190 MB in total; 200 renders in a row stay within 60 MB of
-  where they started on both platforms. On Linux the addon hands freed memory back to the OS after
-  every render (`malloc_trim`), because glibc would otherwise keep image-sized buffers.
+  A 1200×1600 poster render peaks around 190 MB in total; over 200 renders in a row nothing
+  accumulates (Linux RSS +30–60 MB; macOS physical footprint flat). On Linux the addon hands freed
+  memory back to the OS after every render (`malloc_trim`), because glibc would otherwise keep
+  image-sized buffers. On macOS, watch the footprint (Activity Monitor's "Memory") rather than
+  RSS: RSS also counts freed pages the system hasn't reclaimed yet.
 
 ## Crashes
 
@@ -252,8 +254,8 @@ docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in no
   until then). Up to 0.5% of pixels may differ, 1.5% for warps. When a comparison fails, the render
   and a diff image are written to `test/output/golden/`.
 - **Stress tests** (`test/stress/`): 20 renders at once must all match their sequential results
-  while a 10 ms timer keeps firing (longest gap under 50 ms), and 200 renders in a row must keep
-  RSS within 150 MB of where it started.
+  while a 10 ms timer keeps firing (longest gap under 50 ms), and 200 renders in a row must stay
+  within 150 MB of where they started: RSS on Linux, the physical footprint on macOS.
 - Most test templates are generated at test time from PhotoshopAPI's test files
   (`test/helpers/fixtures.ts`), so the suite needs nothing outside the repo.
 
