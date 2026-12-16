@@ -54,6 +54,9 @@ struct RenderRequest {
   // Internal (golden tests): re-render every smart object from its own embedded content through
   // the warp renderer instead of using Photoshop's stored pixels. Checks replace() geometry.
   bool self_replace = false;
+  // Internal (CLI and golden tests): a smart object with exactly this name is also slot "default",
+  // for templates whose design layer isn't named "@design".
+  std::string slot_layer;
 };
 
 struct RenderResult {

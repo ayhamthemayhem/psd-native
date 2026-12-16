@@ -31,7 +31,10 @@ HeaderInfo read_header(const std::string& path, const Limits& limits);
 class PsdDocument {
  public:
   // read_header() and then a full parse. Throws PsdError.
-  static std::unique_ptr<PsdDocument> open(const std::string& path, const Limits& limits);
+  // `slot_layer` (internal: CLI and tests): a smart object with exactly this layer name is also
+  // slot "default", for templates whose design layer isn't named "@design".
+  static std::unique_ptr<PsdDocument> open(const std::string& path, const Limits& limits,
+                                           const std::string& slot_layer = {});
 
   virtual ~PsdDocument() = default;
 

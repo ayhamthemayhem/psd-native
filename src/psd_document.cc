@@ -125,13 +125,47 @@ bool design_slot_name(const std::string& layer_name, std::string& slot) {
 
 bool is_hide_name(const std::string& name) { return name.rfind("@hide", 0) == 0; }
 
-// The smart object's warp surface (which includes its affine and perspective transforms) on a
-// vertex grid for render_warp(). The grid follows the on-canvas size, about one cell per 8 px, so
-// curves stay smooth however far the content is scaled up.
+// The smart object's placement on a vertex grid for render_warp(). The grid follows the on-canvas
+// size, about one cell per 8 px, so curves stay smooth however far the content is scaled up.
+//
+// Perspective: with no custom warp (the warp grid is regular), Photoshop maps the content through
+// the exact perspective (homography) of the transform's corners. PhotoshopAPI's Warp::surface()
+// instead projects the Bezier control points and interpolates between them, which bends straight
+// lines inside the frame (several pixels on strong perspective; colour MAE 3.3 vs 0.4 against
+// Photoshop's own pixels). With a custom warp, Photoshop does project the control points, so
+// surface() is right there (and measured closer than warping first).
 template <typename T>
 WarpMesh warp_mesh_of(const psapi::SmartObjectLayer<T>& so) {
-  const auto surface = so.warp().surface();
+  namespace G = psapi::Geometry;
+  const auto warp = so.warp();
+  const auto surface = warp.surface();
+  const auto points = warp.points();
+  const size_t nu = warp.u_dimensions(), nv = warp.v_dimensions();
+  bool regular = true;  // no custom warp: an empty grid, or control points evenly spaced
+  if (!points.empty() && nu >= 2 && nv >= 2 && points.size() == nu * nv) {
+    const auto box = G::BoundingBox<double>::compute(points);
+    const double tol = 1e-4 * std::max({1.0, box.width(), box.height()});
+    for (size_t v = 0; v < nv && regular; ++v) {
+      for (size_t u = 0; u < nu && regular; ++u) {
+        const auto& p = points[v * nu + u];
+        const double ex = box.minimum.x + box.width() * double(u) / double(nu - 1);
+        const double ey = box.minimum.y + box.height() * double(v) / double(nv - 1);
+        regular = std::abs(p.x - ex) <= tol && std::abs(p.y - ey) <= tol;
+      }
+    }
+  }
+  // Exact mapping for the regular case: unit square -> affine corners -> perspective corners
+  // (corner order: top-left, top-right, bottom-left, bottom-right).
+  const std::array<G::Point2D<double>, 4> unit{G::Point2D<double>(0, 0), G::Point2D<double>(1, 0),
+                                               G::Point2D<double>(0, 1), G::Point2D<double>(1, 1)};
+  const Eigen::Matrix3d homography =
+      G::Operations::create_homography_matrix(warp.affine_transform(), warp.non_affine_transform()) *
+      G::Operations::create_homography_matrix(unit, warp.affine_transform());
   const auto at = [&](double u, double v) {
+    if (regular) {
+      const Eigen::Vector3d q = homography * Eigen::Vector3d(u, v, 1.0);
+      return G::Point2D<double>(q.x() / q.z(), q.y() / q.z());  // non-finite if q.z() == 0: render_warp skips it
+    }
     const auto biased = surface.bias_uv(u, v);  // quilt warps: patch-local parameters
     return surface.evaluate(biased.x, biased.y);
   };
@@ -406,8 +440,8 @@ class Document final : public PsdDocument {
 
  public:
   Document(const std::string& path, const HeaderInfo& header, std::unique_ptr<psapi::PhotoshopFile> doc,
-           std::vector<RecordInfo> infos)
-      : header_(header), file_(std::move(doc), path) {
+           std::vector<RecordInfo> infos, std::string slot_layer)
+      : header_(header), file_(std::move(doc), path), slot_layer_(std::move(slot_layer)) {
     walk(file_.layers(), "");
     if (infos.size() == entries_.size()) {
       for (size_t i = 0; i < infos.size(); ++i) entries_[i].info = std::move(infos[i]);
@@ -428,7 +462,7 @@ class Document final : public PsdDocument {
     std::unordered_set<std::string> hashes;
     for (const auto& e : entries_) {
       std::string slot;
-      if (!design_slot_name(e.layer->name(), slot) || slot != name) continue;
+      if (!slot_of(e.layer->name(), slot) || slot != name) continue;
       if (auto so = std::dynamic_pointer_cast<psapi::SmartObjectLayer<T>>(e.layer)) {
         targets.push_back(so);
         hashes.insert(so->hash());
@@ -439,7 +473,7 @@ class Document final : public PsdDocument {
     for (const auto& e : entries_) {
       auto so = std::dynamic_pointer_cast<psapi::SmartObjectLayer<T>>(e.layer);
       std::string slot;
-      if (!so || design_slot_name(so->name(), slot) || !hashes.count(so->hash())) continue;
+      if (!so || slot_of(so->name(), slot) || !hashes.count(so->hash())) continue;
       targets.push_back(so);
     }
 
@@ -508,11 +542,19 @@ class Document final : public PsdDocument {
     }
   }
 
+  bool slot_of(const std::string& layer_name, std::string& slot) const {
+    if (!slot_layer_.empty() && layer_name == slot_layer_) {
+      slot = "default";
+      return true;
+    }
+    return design_slot_name(layer_name, slot);
+  }
+
   void find_slots() {
     for (const auto& e : entries_) {
       auto so = std::dynamic_pointer_cast<psapi::SmartObjectLayer<T>>(e.layer);
       std::string name;
-      if (!so || !design_slot_name(so->name(), name)) continue;
+      if (!so || !slot_of(so->name(), name)) continue;
       bool linked = true;
       try {
         linked = so->linked_externally();
@@ -753,10 +795,11 @@ class Document final : public PsdDocument {
   std::unordered_map<const psapi::Layer<T>*, size_t> index_;
   std::vector<Slot> slots_;
   std::unordered_map<const psapi::Layer<T>*, std::shared_ptr<LayerPixels>> replaced_;
+  std::string slot_layer_;
 };
 
 template <typename T>
-std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& header) {
+std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& header, const std::string& slot_layer) {
   auto doc = std::make_unique<psapi::PhotoshopFile>();
   {
     psapi::File in(path);
@@ -768,7 +811,7 @@ std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& 
     throw PsdError(ErrorCode::no_design_slot, "The template has no layers (only a flattened background), so it has no @design slot");
   }
   auto infos = scan_records(*li, header.depth == 32);
-  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos));
+  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer);
 }
 
 }  // namespace
@@ -812,14 +855,15 @@ HeaderInfo read_header(const std::string& path, const Limits& limits) {
   return h;
 }
 
-std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Limits& limits) {
+std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Limits& limits,
+                                               const std::string& slot_layer) {
   quiet_library_logs();
   const HeaderInfo h = read_header(path, limits);
   try {
     switch (h.depth) {
-      case 8: return open_as<psapi::bpp8_t>(path, h);
-      case 16: return open_as<psapi::bpp16_t>(path, h);
-      default: return open_as<psapi::bpp32_t>(path, h);
+      case 8: return open_as<psapi::bpp8_t>(path, h, slot_layer);
+      case 16: return open_as<psapi::bpp16_t>(path, h, slot_layer);
+      default: return open_as<psapi::bpp32_t>(path, h, slot_layer);
     }
   } catch (const PsdError&) {
     throw;

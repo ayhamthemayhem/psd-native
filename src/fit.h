@@ -22,16 +22,17 @@ struct ImageF {
   const float* at(uint32_t x, uint32_t y) const { return px.data() + (size_t(y) * width + x) * 4; }
 };
 
-// Integer placement of the scaled artwork inside the slot. x/y may be negative (cover crops).
+// Where the scaled artwork lands in the slot, in slot pixels. Fractional: the artwork keeps its
+// exact scale and position, its edges antialiased. x/y may be negative (cover crops).
 struct Placement {
-  int32_t x = 0;
-  int32_t y = 0;
-  uint32_t width = 0;   // size the artwork is resampled to
-  uint32_t height = 0;
+  double x = 0;
+  double y = 0;
+  double width = 0;
+  double height = 0;
 };
 
 // Where the artwork goes. cover: fills the slot, centred, overflow cropped. contain: fits inside,
-// centred. stretch: exactly the slot. Sizes are rounded to whole pixels (at least 1).
+// centred. stretch: exactly the slot. The axis that fits is exactly the slot's size.
 Placement fit_placement(FitMode mode, uint32_t art_w, uint32_t art_h, uint32_t slot_w, uint32_t slot_h);
 
 // lanczos3 fits artwork; bicubic (a sharper Keys cubic) shrinks smart object content the way

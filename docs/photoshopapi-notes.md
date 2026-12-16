@@ -95,7 +95,7 @@ Effects keys: `lfx2` → `TaggedBlockKey::lrObjectBasedFXInfo`, `lrFX` → `fxLa
 | `filename()`, `hash()`, `filepath()` | `filename()` is empty for layers read from a file. Instances of one content share `hash()`. |
 | `get_image_data()` / `get_channel()` | Re-renders through PhotoshopAPI's warp engine, layer-sized (`width() × height()`) at `top_left_x/y()`. Slow (see quirks); not used by the core. |
 | `get_original_image_data()` | Full-resolution content. Throws for externally linked content. For embedded `.psd`/`.psb` content it is the embedded file's composite, which is a **white placeholder** when that file was saved without "Maximize compatibility". |
-| `warp()` → `SmartObject::Warp`; `warp().surface()` → `Geometry::BezierSurface` | The surface already includes the affine and perspective (non-affine) transforms (`get_transformed_source_points()`). `BezierSurface::bias_uv(u, v)` then `evaluate(u', v')` gives the canvas position of content UV (u, v); `bias_uv` handles quilt slices. |
+| `warp()` → `SmartObject::Warp`; `warp().surface()` → `Geometry::BezierSurface` | The surface already includes the affine and perspective (non-affine) transforms (`get_transformed_source_points()`). `BezierSurface::bias_uv(u, v)` then `evaluate(u', v')` gives the canvas position of content UV (u, v); `bias_uv` handles quilt slices. Wrong for a perspective transform without a custom warp: see quirk 13. |
 | `warp()`, `move()`, `rotate()`, `scale()`, `transform(Eigen::Matrix3d)`, `reset_transform()`, `reset_warp()` | |
 
 Supported transforms: affine, perspective (non-affine), Edit → Transform → Warp (simple and
@@ -135,8 +135,9 @@ document's.
    (`src/warp.cc`): it evaluates `warp().surface()` on a grid (about one cell per 8 canvas pixels),
    rasterises the triangles with 4×4 coverage samples per pixel and filters the content in
    premultiplied space — colour samples pulled towards the pixel centre by 1/scale (exact at 1:1),
-   a sharp bicubic pre-shrink (Keys a = −1) when the content is shrunk, mip levels beyond that.
-   20–85× faster, and closer to Photoshop (see step 2 results).
+   a sharp bicubic pre-shrink (Keys a = −1) when the content is shrunk, bicubic reads (same
+   kernel) at full resolution, mip levels beyond that. 20–85× faster, and closer to Photoshop
+   (see step 2 results).
 4. **Text / shape / fill-layer pixels** are only in the protected `m_UnparsedImageData`, and
    `TextLayer` never takes its channels at all. The core reads the stored channels from the raw
    records (member-pointer access idiom, no patch).
@@ -158,6 +159,14 @@ document's.
     `mask-parameters-no-real-channel.psd`, `placedLayer.psd` (`originalPath`),
     `smart-object-slice.psd` (`nonAffineTransform` descriptor), `group-clipping.psd`
     (`unordered_map::at`, a clipped group as the clip base).
+13. **`Warp::surface()` bends perspective transforms.** It runs the warp's Bézier control points
+    through the perspective and evaluates the surface from them, which isn't a projective mapping:
+    the content's middle lands several pixels off on a strong perspective. Photoshop maps content
+    through the exact homography of the transform's corners when the warp grid is regular (no
+    custom warp), and only projects the control points when there is a custom warp. The core does
+    the same (`warp_mesh_of` in `src/psd_document.cc`: control points evenly spaced, tolerance
+    1e-4 × size → `create_homography_matrix(affine, non_affine) ×
+    create_homography_matrix(unit square, affine)`; otherwise `surface()`).
 
 ## Photoshop behaviours measured against stored composites
 
@@ -177,6 +186,8 @@ composite Photoshop stored in the file (`test/golden/self-composite.mjs`).
 | Color dodge / burn | W3C order at the extremes. |
 | Artboards | Background colour (type 1 white, 2 black, 3 transparent, 4 custom `Clr `) under the content, everything clipped to `artboardRect`. Outside all artboards stays transparent. |
 | Smart object shrinking | Sharper than Catmull-Rom ("Bicubic Sharper"). Against 54 downscaled smart objects (8.4× smaller), Keys a = −1 gave alpha MAE 0.84/255 vs 1.07 for Lanczos-3. |
+| Perspective transform, no custom warp | Exact homography of the four transform corners (quirk 13). Measured on 12 production frame mockups: region MAE 8–39 → 2.3–14.7 once the core matched it. |
+| Placing and scaling artwork to fill a smart object's canvas | The art keeps its exact scale and centre (not snapped to whole pixels). Against 36 Photoshop renders: exact 7.23 region MAE, the earlier whole-pixel rounding 7.57, floor-snapped offsets 9.06. |
 
 ## Step 1 gate results
 
@@ -257,3 +268,46 @@ slot of a renamed copy of `smart_objects_transformed.psd` with the smart object'
 
 **Speed (M5 Pro).** That 11-instance template renders in load 25 ms + replace 45 ms + composite
 3 ms (replace was 2.8 s with PhotoshopAPI's renderer).
+
+### Real mockups against Photoshop's own renders
+
+A private set of 12 production frame mockups (2000×1600, one perspective-transformed smart object
+in multiply over a photo) with about 10,800 WebP renders made by Photoshop from a batch
+ExtendScript: it opens the smart object, places the artwork, scales it to fill the inner canvas
+(scale = max, centred), saves, and exports WebP quality 90. 36 renders (3 artworks per template, 6
+artworks, 6,782–11,880 px wide JPEGs) were rendered with `psd_cli render … --slot-layer <name>
+--fit cover` and compared with Photoshop's WebP over the whole image. "Region" = pixels where
+Photoshop's render differs from the bare template (the artwork area).
+
+| Change | Pass (≤ 0.5%) | Region MAE /255 | High-frequency energy vs Photoshop |
+| --- | ---: | ---: | ---: |
+| Step 2 as committed (`surface()` mesh) | 0/36 | 8–39 | |
+| Exact homography (quirk 13) | 6/36 | 7.57 | 61% |
+| Artwork placed at exact (fractional) position | 7/36 | 7.23 | |
+| Bicubic reads in the warp renderer (current) | **14/36** | **6.85** | 84% |
+
+Flat artwork passes (5 of 6 renders of a woodblock print). Detailed artwork (engravings, stipple,
+brushwork) fails at 0.53–5.5% (median 1.46%), but the renders look the same side by side; zoomed
+crops show the same detail and position. What is left:
+
+- WebP q90 alone costs region MAE 2.8 on these images (our render re-encoded vs itself), so even a
+  perfect render would sit near 2.8. Ours vs Photoshop is 8.2 on the failing renders.
+- Residual offsets of up to 0.5 px in mixed directions per template (best-fit shift of the
+  artwork region), so not one rounding rule. Photoshop's resampling of the placed art is the
+  likely source.
+- Photoshop is still somewhat sharper (84% of its high-frequency energy).
+
+Sweeps that didn't help (or helped less than noise): bilinear vs bicubic a = −0.5 / −1 reads,
+pre-shrink to the mean / max / no on-canvas size, Lanczos-3 vs bicubic a = −1 for fitting the
+artwork, floor-snapped placement. All six artworks are tagged sRGB IEC 61966-2.1 and the mean
+colour bias is < 1/255 per channel (tone fit: Photoshop = 0.96–1.01 × ours), so colour management
+isn't a factor here.
+
+Timings per render: load ≈ 9 ms, replace ≈ 390 ms, composite ≈ 18 ms. Replace is almost all JPEG
+decoding: a 11,880 × 16,820 artwork is 200 MP, 3.2 GB as float RGBA (step 6 should decode
+artwork straight to the size it's needed at).
+
+**Internal hooks used for this** (not public API): `RenderRequest::slot_layer` treats a smart
+object with exactly that layer name as slot `default` (these templates name it "Change Poster", not
+`@design`; see `docs/api-changes.md`). `psd_cli render` takes it as `--slot-layer NAME`, plus
+`--max-edge px` and `--max-bytes n` for the limits (the artwork exceeds the 10,000 px default).

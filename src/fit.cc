@@ -40,21 +40,34 @@ struct Contrib {
   std::vector<float> w;    // weights for first, first+1, ...
 };
 
-// Weights mapping `in` samples to `out` samples, pixel centres aligned, edges clamped.
-std::vector<Contrib> make_contribs(uint32_t in, uint32_t out, ResizeFilter filter) {
-  std::vector<Contrib> c(out);
-  const double scale = double(out) / double(in);
+// Weights for one axis of an affine resample: source [0, in) lands on [offset, offset + scale*in)
+// of an output axis `out` samples long. Pixel centres aligned; taps past the source edge clamp to
+// it. `cover` is how much of each output pixel the source covers (0..1): it antialiases the art's
+// edges, and output pixels it doesn't reach get no taps at all.
+struct Axis {
+  std::vector<Contrib> c;
+  std::vector<float> cover;
+};
+
+Axis make_axis(uint32_t in, uint32_t out, double scale, double offset, ResizeFilter filter) {
+  Axis ax;
+  ax.c.resize(out);
+  ax.cover.assign(out, 0.0f);
   const double fscale = std::max(1.0, 1.0 / scale);  // widen the kernel when downscaling
   const bool cubic = filter == ResizeFilter::bicubic;
   const double support = (cubic ? 2.0 : 3.0) * fscale;
+  const double lo_edge = offset, hi_edge = offset + scale * in;
   for (uint32_t o = 0; o < out; ++o) {
-    const double center = (o + 0.5) / scale - 0.5;
+    const double cov = std::min(double(o) + 1.0, hi_edge) - std::max(double(o), lo_edge);
+    if (cov <= 1e-9) continue;
+    ax.cover[o] = static_cast<float>(std::min(cov, 1.0));
+    const double center = (o + 0.5 - offset) / scale - 0.5;
     const long left = static_cast<long>(std::floor(center - support)) + 1;
     const long right = static_cast<long>(std::floor(center + support));
     const long lo = std::clamp<long>(left, 0, long(in) - 1);
     const long hi = std::clamp<long>(right, 0, long(in) - 1);
-    c[o].first = static_cast<uint32_t>(lo);
-    c[o].w.assign(size_t(hi - lo + 1), 0.0f);
+    ax.c[o].first = static_cast<uint32_t>(lo);
+    ax.c[o].w.assign(size_t(hi - lo + 1), 0.0f);
     double sum = 0.0;
     std::vector<double> acc(size_t(hi - lo + 1), 0.0);
     for (long i = left; i <= right; ++i) {
@@ -65,42 +78,16 @@ std::vector<Contrib> make_contribs(uint32_t in, uint32_t out, ResizeFilter filte
       sum += wt;
     }
     if (sum == 0.0) sum = 1.0;
-    for (size_t k = 0; k < acc.size(); ++k) c[o].w[k] = static_cast<float>(acc[k] / sum);
+    for (size_t k = 0; k < acc.size(); ++k) ax.c[o].w[k] = static_cast<float>(acc[k] / sum);
   }
-  return c;
+  return ax;
 }
 
-}  // namespace
-
-Placement fit_placement(FitMode mode, uint32_t art_w, uint32_t art_h, uint32_t slot_w, uint32_t slot_h) {
-  Placement p;
-  if (art_w == 0 || art_h == 0 || slot_w == 0 || slot_h == 0) return p;
-  if (mode == FitMode::stretch) {
-    p.width = slot_w;
-    p.height = slot_h;
-    return p;
-  }
-  const double sx = double(slot_w) / art_w;
-  const double sy = double(slot_h) / art_h;
-  const double s = mode == FitMode::cover ? std::max(sx, sy) : std::min(sx, sy);
-  auto scaled = [s](uint32_t v) { return static_cast<uint32_t>(std::max(1.0, std::round(v * s))); };
-  p.width = scaled(art_w);
-  p.height = scaled(art_h);
-  if (mode == FitMode::cover) {
-    p.width = std::max(p.width, slot_w);
-    p.height = std::max(p.height, slot_h);
-  } else {
-    p.width = std::min(p.width, slot_w);
-    p.height = std::min(p.height, slot_h);
-  }
-  p.x = (int32_t(slot_w) - int32_t(p.width)) / 2;
-  p.y = (int32_t(slot_h) - int32_t(p.height)) / 2;
-  return p;
-}
-
-ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter filter) {
+// The resampler behind resize() and fit_artwork(): `src` scaled by (sx, sy) and moved to (ox, oy)
+// on a width x height image; outside the art is transparent, the art's edges antialiased.
+ImageF resample(const ImageF& src, uint32_t width, uint32_t height, double sx, double sy, double ox,
+                double oy, ResizeFilter filter) {
   if (src.width == 0 || src.height == 0 || width == 0 || height == 0) return ImageF(width, height);
-  if (src.width == width && src.height == height) return src;
 
   // Premultiply so transparent pixels don't bleed their (meaningless) colour into edges.
   std::vector<float> pm(src.px.size());
@@ -113,14 +100,14 @@ ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter f
   }
 
   // Horizontal pass: src.height rows of `width` pixels.
-  const auto ch = make_contribs(src.width, width, filter);
+  const Axis ah = make_axis(src.width, width, sx, ox, filter);
   std::vector<float> tmp(size_t(width) * src.height * 4);
   parallel_rows(src.height, width * 16, [&](size_t y0, size_t y1) {
     for (size_t y = y0; y < y1; ++y) {
       const float* row = pm.data() + y * src.width * 4;
       float* out = tmp.data() + y * width * 4;
       for (uint32_t x = 0; x < width; ++x) {
-        const Contrib& c = ch[x];
+        const Contrib& c = ah.c[x];
         float r = 0, g = 0, b = 0, a = 0;
         const float* s = row + size_t(c.first) * 4;
         for (size_t k = 0; k < c.w.size(); ++k, s += 4) {
@@ -138,14 +125,16 @@ ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter f
     }
   });
 
-  // Vertical pass, then un-premultiply. Lanczos rings, so clamp.
-  const auto cv = make_contribs(src.height, height, filter);
+  // Vertical pass, then un-premultiply. Lanczos rings, so clamp. Coverage scales alpha only.
+  const Axis av = make_axis(src.height, height, sy, oy, filter);
   ImageF dst(width, height);
   parallel_rows(height, width * 16, [&](size_t y0, size_t y1) {
     for (size_t y = y0; y < y1; ++y) {
-      const Contrib& c = cv[y];
+      const Contrib& c = av.c[y];
+      if (c.w.empty()) continue;
       float* out = dst.px.data() + y * width * 4;
       for (uint32_t x = 0; x < width; ++x) {
+        if (ah.c[x].w.empty()) continue;
         float r = 0, g = 0, b = 0, a = 0;
         for (size_t k = 0; k < c.w.size(); ++k) {
           const float* s = tmp.data() + ((c.first + k) * width + x) * 4;
@@ -162,14 +151,47 @@ ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter f
           o[0] = std::clamp(r / a, 0.0f, 1.0f);
           o[1] = std::clamp(g / a, 0.0f, 1.0f);
           o[2] = std::clamp(b / a, 0.0f, 1.0f);
-        } else {
-          o[0] = o[1] = o[2] = 0.0f;
         }
-        o[3] = std::clamp(a, 0.0f, 1.0f);
+        o[3] = std::clamp(a, 0.0f, 1.0f) * ah.cover[x] * av.cover[y];
       }
     }
   });
   return dst;
+}
+
+}  // namespace
+
+Placement fit_placement(FitMode mode, uint32_t art_w, uint32_t art_h, uint32_t slot_w, uint32_t slot_h) {
+  Placement p;
+  if (art_w == 0 || art_h == 0 || slot_w == 0 || slot_h == 0) return p;
+  if (mode == FitMode::stretch) {
+    p.width = slot_w;
+    p.height = slot_h;
+    return p;
+  }
+  const double sx = double(slot_w) / art_w;
+  const double sy = double(slot_h) / art_h;
+  const double s = mode == FitMode::cover ? std::max(sx, sy) : std::min(sx, sy);
+  // Not rounded to whole pixels: rounding the size and offset put cover-cropped artwork up to
+  // 0.6 px off centre, which showed against Photoshop's renders of real mockups.
+  p.width = art_w * s;
+  p.height = art_h * s;
+  // The axis that fits exactly is pinned to the slot (no float dust leaving a hairline gap).
+  if ((mode == FitMode::cover) == (sx >= sy)) {
+    p.width = slot_w;
+  } else {
+    p.height = slot_h;
+  }
+  p.x = (slot_w - p.width) / 2.0;
+  p.y = (slot_h - p.height) / 2.0;
+  return p;
+}
+
+ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter filter) {
+  if (src.width == width && src.height == height) return src;
+  if (src.width == 0 || src.height == 0) return ImageF(width, height);
+  return resample(src, width, height, double(width) / src.width, double(height) / src.height, 0.0, 0.0,
+                  filter);
 }
 
 ImageF fit_artwork(const ImageF& art, FitMode mode, uint32_t slot_w, uint32_t slot_h,
@@ -182,25 +204,17 @@ ImageF fit_artwork(const ImageF& art, FitMode mode, uint32_t slot_w, uint32_t sl
     out.px[i + 3] = background[3];
   }
   const Placement p = fit_placement(mode, art.width, art.height, slot_w, slot_h);
-  if (p.width == 0 || p.height == 0) return out;
-  const ImageF scaled = resize(art, p.width, p.height);
-
-  const int32_t x0 = std::max(0, p.x), y0 = std::max(0, p.y);
-  const int32_t x1 = std::min<int32_t>(int32_t(slot_w), p.x + int32_t(p.width));
-  const int32_t y1 = std::min<int32_t>(int32_t(slot_h), p.y + int32_t(p.height));
-  for (int32_t y = y0; y < y1; ++y) {
-    for (int32_t x = x0; x < x1; ++x) {
-      const float* s = scaled.at(uint32_t(x - p.x), uint32_t(y - p.y));
-      float* d = out.at(uint32_t(x), uint32_t(y));
-      const float sa = s[3], da = d[3];
-      const float oa = sa + da * (1.0f - sa);  // source-over
-      if (oa <= 0.0f) {
-        d[0] = d[1] = d[2] = d[3] = 0.0f;
-        continue;
-      }
-      for (int c = 0; c < 3; ++c) d[c] = (s[c] * sa + d[c] * da * (1.0f - sa)) / oa;
-      d[3] = oa;
-    }
+  if (p.width <= 0 || p.height <= 0) return out;
+  const ImageF placed = resample(art, slot_w, slot_h, p.width / art.width, p.height / art.height, p.x, p.y,
+                                 ResizeFilter::lanczos3);
+  for (size_t i = 0; i < out.px.size(); i += 4) {
+    const float* s = placed.px.data() + i;
+    float* d = out.px.data() + i;
+    const float sa = s[3], da = d[3];
+    if (sa <= 0.0f) continue;
+    const float oa = sa + da * (1.0f - sa);  // source-over
+    for (int c = 0; c < 3; ++c) d[c] = (s[c] * sa + d[c] * da * (1.0f - sa)) / oa;
+    d[3] = oa;
   }
   return out;
 }

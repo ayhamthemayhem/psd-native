@@ -398,9 +398,23 @@ int cmd_inspect(const std::string& path) {
 }
 
 // render <file> <art|-> <out.png> [--slot s] [--fit f] [--bg r,g,b,a] [--hide path]...
-//        [--slot-art name=path[@fit]]... [--self-replace]
+//        [--slot-art name=path[@fit]]... [--slot-layer layer-name] [--max-edge px] [--max-bytes n]
+//        [--self-replace]
 // <art> goes into slot --slot (default "default"); "-" renders the template as is. --slot-art adds
 // more slots.
+// Whole-string unsigned integer ("4e9" or "12px" is an error, not 4 or 12).
+uint64_t parse_uint(const std::string& k, const std::string& v) {
+  size_t used = 0;
+  uint64_t n = 0;
+  try {
+    n = std::stoull(v, &used);
+  } catch (const std::exception&) {
+    used = 0;
+  }
+  if (v.empty() || v[0] == '-' || used != v.size()) throw std::runtime_error(k + " needs a whole number, got " + v);
+  return n;
+}
+
 int cmd_render(int argc, char** argv) {
   if (argc < 5) throw std::runtime_error("render needs <file> <art|-> <out.png>");
   const auto parse_fit = [](const std::string& v) {
@@ -424,6 +438,9 @@ int cmd_render(int argc, char** argv) {
     if (i + 1 >= argc) throw std::runtime_error("option " + k + " needs a value");
     const std::string v = argv[++i];
     if (k == "--slot") slot = v;
+    else if (k == "--slot-layer") req.slot_layer = v;
+    else if (k == "--max-edge") req.limits.max_edge = uint32_t(std::min<uint64_t>(parse_uint(k, v), UINT32_MAX));
+    else if (k == "--max-bytes") req.limits.max_bytes = parse_uint(k, v);
     else if (k == "--fit") in.fit = parse_fit(v);
     else if (k == "--hide") req.hide_layers.push_back(v);
     else if (k == "--bg") {

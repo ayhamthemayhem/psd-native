@@ -150,10 +150,44 @@ TEST_CASE("fit placement: cover, contain, stretch") {
   CHECK(t.width == 100);
   CHECK(t.height == 300);
   CHECK(t.x == 250);
-  // cover never leaves a gap, even after rounding
+  // cover never leaves a gap: the fitting axis is exactly the slot
   auto r = fit_placement(FitMode::cover, 333, 777, 1000, 1001);
-  CHECK(r.width >= 1000);
+  CHECK(r.width == 1000.0);
+  CHECK(r.x == 0.0);
   CHECK(r.height >= 1001);
+  // positions stay fractional: 7x9 art into 10x10 covers 10 x 12.857, at y = -1.4286
+  auto f = fit_placement(FitMode::cover, 7, 9, 10, 10);
+  CHECK(f.height == doctest::Approx(90.0 / 7.0));
+  CHECK(f.y == doctest::Approx((10.0 - 90.0 / 7.0) / 2.0));
+}
+
+TEST_CASE("fit_artwork: fractional edges are antialiased, cover crops symmetrically") {
+  // 3x1 white art into 10x10 contain: rows 3.333 .. 6.667
+  ImageF bar(3, 1);
+  for (size_t i = 0; i < bar.px.size(); ++i) bar.px[i] = 1.0f;
+  ImageF c = fit_artwork(bar, FitMode::contain, 10, 10, {0, 0, 0, 0});
+  CHECK(c.at(5, 2)[3] == doctest::Approx(0.0f));
+  CHECK(c.at(5, 3)[3] == doctest::Approx(2.0f / 3.0f).epsilon(0.001));
+  CHECK(c.at(5, 4)[3] == doctest::Approx(1.0f));
+  CHECK(c.at(5, 6)[3] == doctest::Approx(2.0f / 3.0f).epsilon(0.001));
+  CHECK(c.at(5, 7)[3] == doctest::Approx(0.0f));
+  CHECK(c.at(0, 5)[3] == doctest::Approx(1.0f));  // the fitting axis is fully covered edge to edge
+  CHECK(c.at(9, 5)[3] == doctest::Approx(1.0f));
+  // a horizontal ramp, cover-cropped into a square: the crop is centred, so the result is
+  // antisymmetric about the middle (no half-pixel drift towards either side)
+  ImageF ramp(41, 10);
+  for (uint32_t y = 0; y < 10; ++y) {
+    for (uint32_t x = 0; x < 41; ++x) {
+      float* p = ramp.at(x, y);
+      p[0] = p[1] = p[2] = float(x) / 40.0f;
+      p[3] = 1.0f;
+    }
+  }
+  ImageF sq = fit_artwork(ramp, FitMode::cover, 15, 15, {0, 0, 0, 1});
+  for (uint32_t x = 0; x < 15; ++x) {
+    CHECK(sq.at(x, 7)[0] + sq.at(14 - x, 7)[0] == doctest::Approx(1.0f).epsilon(0.002));
+    CHECK(sq.at(x, 7)[3] == doctest::Approx(1.0f));
+  }
 }
 
 TEST_CASE("fit_artwork output is always the slot size") {

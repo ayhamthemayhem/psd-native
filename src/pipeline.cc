@@ -33,7 +33,7 @@ InspectResult inspect(const std::string& template_path, const Limits& limits) {
 RenderResult render(const RenderRequest& req) {
   RenderResult out;
   auto t0 = Clock::now();
-  auto doc = PsdDocument::open(req.template_path, req.limits);
+  auto doc = PsdDocument::open(req.template_path, req.limits, req.slot_layer);
   const auto& slots = doc->slots();
   if (slots.empty() && req.require_slot) {
     throw PsdError(ErrorCode::no_design_slot,
