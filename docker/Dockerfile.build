@@ -38,8 +38,16 @@ RUN npm ci
 COPY . .
 RUN rm -rf .git && npm run build
 
-# 4. Test, then prebuilds/linux-x64/psd_native.node. A stage of its own, so `--target build` gives
-#    an image with everything built, for running single tests by hand.
+# 4. Test (C++ core tests, then the Node suite), then prebuilds/linux-x64/psd_native.node. A stage
+#    of its own, so `--target build` gives an image with everything built, for running single tests
+#    by hand.
 FROM build AS test
-RUN npm test
+RUN ./build/psd_core_tests && npm test
 RUN npm run package:prebuild
+
+# 5. Only the prebuild, for exporting it (CI):
+#    docker build -f docker/Dockerfile.build --output type=local,dest=prebuilds .
+#    gives prebuilds/linux-x64/psd_native.node. Being the last stage, it is also what a plain
+#    `docker build` builds, so the tests above always run first.
+FROM scratch AS prebuild
+COPY --from=test /src/prebuilds/ /
