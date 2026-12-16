@@ -67,6 +67,22 @@ void quiet_library_logs() {
   });
 }
 
+// PhotoshopAPI's exception text is its log line: "<padding>[Component]<padding>message". Keep it
+// readable in error messages: "[Component] message", whitespace runs collapsed.
+std::string tidy_library_message(const std::string& text) {
+  std::string out;
+  for (char c : text) {
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+      if (!out.empty() && out.back() != ' ') out += ' ';
+      continue;
+    }
+    if (!out.empty() && out.back() == ']') out += ' ';
+    out += c;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
 BlendMode to_blend(psapi::Enum::BlendMode m) {
   using B = psapi::Enum::BlendMode;
   switch (m) {
@@ -870,7 +886,7 @@ std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Li
   } catch (const std::bad_alloc&) {
     throw;
   } catch (const std::exception& ex) {
-    throw PsdError(ErrorCode::internal, std::string("Couldn't parse the template: ") + ex.what());
+    throw PsdError(ErrorCode::internal, "Couldn't parse the template: " + tidy_library_message(ex.what()));
   }
 }
 

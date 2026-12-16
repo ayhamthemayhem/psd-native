@@ -241,6 +241,26 @@ TEST_CASE("composite: normal at 50% opacity over an opaque backdrop") {
   CHECK(w.empty());
 }
 
+TEST_CASE("collect_blend_warnings: visible unsupported modes only, once each") {
+  Node shown = layer(solid(0, 0, 2, 2, 1, 0, 0, 1), BlendMode::dissolve);
+  shown.path = "Speckle";
+  Node hidden = shown;
+  hidden.path = "Hidden speckle";
+  hidden.visible = false;
+  Node inner = shown;
+  inner.path = "Group/Inner speckle";
+  Node group;
+  group.kind = Node::Kind::group;
+  group.path = "Group";
+  group.blend = BlendMode::pass_through;
+  group.children = {inner, layer(solid(0, 0, 2, 2, 0, 0, 1, 1), BlendMode::multiply)};
+  std::vector<Warning> w{{"blend_mode_unsupported", "Speckle", "already reported"}};
+  collect_blend_warnings({shown, hidden, group}, w);
+  REQUIRE(w.size() == 2);
+  CHECK(w[1].code == "blend_mode_unsupported");
+  CHECK(w[1].layer_path == "Group/Inner speckle");
+}
+
 TEST_CASE("composite: source-over of two half-transparent layers") {
   std::vector<Warning> w;
   std::vector<Node> stack{layer(solid(0, 0, 2, 2, 1, 1, 1, 0.5f)), layer(solid(0, 0, 2, 2, 0, 0, 0, 0.5f))};

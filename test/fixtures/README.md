@@ -44,3 +44,6 @@ Run: `node test/golden/fixtures.mjs` (cases whose files are missing are reported
 
 Each `*.expected.png` is the template rendered by Photoshop with its `@design` smart
 object(s) replaced by the artwork named in `fixtures.json`.
+
+Until these land, `test/unit` builds stand-ins at test time from the PhotoshopAPI submodule's
+corpus and ag-psd (`test/unit/helpers/fixtures.ts`).

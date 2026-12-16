@@ -1,0 +1,57 @@
+diff --git a/PhotoshopAPI/src/Core/Struct/PascalString.cpp b/PhotoshopAPI/src/Core/Struct/PascalString.cpp
+index 0a5493c..96e47c3 100644
+--- a/PhotoshopAPI/src/Core/Struct/PascalString.cpp
++++ b/PhotoshopAPI/src/Core/Struct/PascalString.cpp
+@@ -51,7 +51,7 @@ const std::string_view PascalString::getStringView() const noexcept
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+ // ---------------------------------------------------------------------------------------------------------------------
+-std::string PascalString::readString(File& document, const uint8_t padding) noexcept
++std::string PascalString::readString(File& document, const uint8_t padding)
+ {
+ 	PascalString str;
+ 	str.read(document, padding);
+@@ -61,7 +61,7 @@ std::string PascalString::readString(File& document, const uint8_t padding) noex
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+ // ---------------------------------------------------------------------------------------------------------------------
+-void PascalString::read(File& document, const uint8_t padding) noexcept
++void PascalString::read(File& document, const uint8_t padding)
+ {
+ 	uint8_t stringSize = ReadBinaryData<uint8_t>(document);
+ 	FileSection::size(RoundUpToMultiple<uint8_t>(stringSize + 1u, padding));
+diff --git a/PhotoshopAPI/src/Core/Struct/PascalString.h b/PhotoshopAPI/src/Core/Struct/PascalString.h
+index b52a1f3..666284a 100644
+--- a/PhotoshopAPI/src/Core/Struct/PascalString.h
++++ b/PhotoshopAPI/src/Core/Struct/PascalString.h
+@@ -365,9 +365,10 @@ struct PascalString : public FileSection
+ 	/// Return a view over the string held by this struct
+ 	const std::string_view getStringView() const noexcept;
+ 
+-    static std::string readString(File& document, const uint8_t padding) noexcept;
++    // Not noexcept: reading past the end of a truncated file throws (noexcept turned that into std::terminate).
++    static std::string readString(File& document, const uint8_t padding);
+ 
+-	void read(File& document, const uint8_t padding) noexcept;
++	void read(File& document, const uint8_t padding);
+ 	void write(File& document) const;
+ private:
+ 	std::string m_String;
+diff --git a/PhotoshopAPI/src/PhotoshopFile/AdditionalLayerInfo.cpp b/PhotoshopAPI/src/PhotoshopFile/AdditionalLayerInfo.cpp
+index 75c0559..c5f3e6b 100644
+--- a/PhotoshopAPI/src/PhotoshopFile/AdditionalLayerInfo.cpp
++++ b/PhotoshopAPI/src/PhotoshopFile/AdditionalLayerInfo.cpp
+@@ -26,6 +26,13 @@ void AdditionalLayerInfo::read(File& document, const FileHeader& header, Progres
+ 		}
+ 		catch (...)
+ 		{
++			// A block that fails without moving the read position forward (truncated or damaged
++			// file) would be retried forever: stop instead.
++			if (document.get_offset() <= start_offset)
++			{
++				PSAPI_LOG_ERROR("AdditionalLayerInfo", "Couldn't read the tagged block at offset %" PRIu64 ": the file is truncated or damaged",
++					static_cast<uint64_t>(start_offset));
++			}
+ 			PSAPI_LOG_WARNING("AdditionalLayerInfo", "Unknown tagged block encountered. Skipping it.");
+ 		}
+ 		toRead -= document.get_offset() - start_offset;

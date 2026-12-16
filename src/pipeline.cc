@@ -28,7 +28,9 @@ InspectResult inspect(const std::string& template_path, const Limits& limits) {
   r.height = doc->header().height;
   r.bit_depth = doc->header().depth;
   r.slots = doc->slots();
-  doc->composite_tree({}, r.warnings);  // builds the tree (no pixels) to collect warnings
+  // Build the tree (no pixels) for the warnings it collects, then add the ones compositing would.
+  const std::vector<Node> tree = doc->composite_tree({}, r.warnings);
+  collect_blend_warnings(tree, r.warnings);
   return r;
 }
 

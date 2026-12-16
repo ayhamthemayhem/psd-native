@@ -1,7 +1,12 @@
-// Node-API entry point. Registers version(); inspect() and render() are added in steps 4 and 5.
+// Node-API entry point: version() and inspect(); render() is added in step 5.
 // Like all of the Node glue, it never includes PhotoshopAPI: it only calls the core.
 #include <napi.h>
 
+#include <string>
+#include <utility>
+
+#include "convert.h"
+#include "inspect_worker.h"
 #include "pipeline.h"
 
 namespace psdnative {
@@ -18,8 +23,22 @@ Napi::Value Version(const Napi::CallbackInfo& info) {
   return out;
 }
 
+// inspect(templatePath: string, opts?: { maxBytes?, maxEdge? }): Promise<InspectResult>. Errors are
+// rejections with .code; bad arguments throw a TypeError (lib/index.ts checks them first).
+Napi::Value Inspect(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsString()) throw Napi::TypeError::New(env, "templatePath must be a string");
+  std::string path = info[0].As<Napi::String>().Utf8Value();
+  const Limits limits = limits_from_js(env, info.Length() > 1 ? info[1] : env.Undefined());
+  auto* worker = new InspectWorker(env, std::move(path), limits);  // deletes itself when done
+  Napi::Promise promise = worker->Promise();
+  worker->Queue();
+  return promise;
+}
+
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("version", Napi::Function::New(env, Version, "version"));
+  exports.Set("inspect", Napi::Function::New(env, Inspect, "inspect"));
   return exports;
 }
 

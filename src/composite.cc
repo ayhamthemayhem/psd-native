@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <set>
 
 #include "color.h"
@@ -464,6 +465,21 @@ std::vector<uint8_t> to_rgba8(const Canvas& canvas, bool to_srgb) {
     }
   });
   return out;
+}
+
+void collect_blend_warnings(const std::vector<Node>& stack, std::vector<Warning>& warnings) {
+  Ctx ctx{0, 0, warnings, {}};
+  for (const auto& w : warnings) {
+    if (w.code == "blend_mode_unsupported") ctx.warned.insert(w.layer_path);
+  }
+  const std::function<void(const std::vector<Node>&)> walk = [&](const std::vector<Node>& nodes) {
+    for (const Node& n : nodes) {
+      if (!n.visible) continue;
+      ctx.mode(n);
+      if (n.kind == Node::Kind::group) walk(n.children);
+    }
+  };
+  walk(stack);
 }
 
 }  // namespace psdnative

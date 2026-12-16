@@ -72,6 +72,11 @@ struct Canvas {
 // normal) for blend modes composite doesn't implement.
 Canvas composite(uint32_t width, uint32_t height, const std::vector<Node>& stack, std::vector<Warning>& warnings);
 
+// The warnings composite() would add, without drawing anything: blend_mode_unsupported for every
+// visible layer or group (inside visible groups) whose blend mode composite doesn't implement.
+// inspect() uses it.
+void collect_blend_warnings(const std::vector<Node>& stack, std::vector<Warning>& warnings);
+
 // 8-bit straight RGBA. linear_to_srgb applies the sRGB transfer function (32-bit documents are
 // linear).
 std::vector<uint8_t> to_rgba8(const Canvas& canvas, bool linear_to_srgb);

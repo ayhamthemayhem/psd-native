@@ -60,3 +60,11 @@ case).
    the owner's own templates.
 3. Provide the spec's fixtures (templates, `art-*.png`, `*.expected.png`) and adjust the
    artwork/fit per case in `fixtures.json`; then run `node test/golden/fixtures.mjs`.
+
+## Steps 4 and 5: spec fixtures still missing (not blocking)
+
+The unit tests build stand-ins at test time (`test/unit/helpers/fixtures.ts`): Photoshop-made
+files from the PhotoshopAPI submodule's corpus, some with layers renamed to `@design` names
+(same-length byte edits), plus small ag-psd files for cases the corpus lacks (adjustment layer,
+dissolve, linked smart object, flattened document). Every `inspect()` warning and error case is
+covered this way. When the spec fixtures land, add them to the same tests.

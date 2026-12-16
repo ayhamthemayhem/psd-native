@@ -34,6 +34,17 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | `version()` | `addon` from `package.json` (read at configure time), `photoshopApi` from `PhotoshopAPI_VERSION` in the submodule's `CMakeLists.txt` (it has no version header; read with `get_directory_property` and returned by the core's `photoshopapi_version()`, so the glue doesn't include PhotoshopAPI), `napi` = the `NAPI_VERSION` the binary is built for (9; the running Node's is `process.versions.napi`). |
 | `npm test` | Node 24's `node --test` doesn't expand directory arguments ("Cannot find module …/test/unit"), so the script uses globs: `node --test 'test/unit/**/*.test.ts' 'test/golden/**/*.test.ts'` (Node 24 runs `.ts` directly). Helper scripts in `test/golden/` aren't picked up as tests. |
 
+## Node glue (step 4)
+
+| Fact | Value |
+| --- | --- |
+| Async pattern | `src/promise_worker.h`: an `AsyncWorker` that settles a `Promise`. The constructor copies the inputs; `Run()` (libuv pool thread) only calls the core; `Result()` builds the JS value on the main thread. `inspect_worker.cc` is a thin subclass. |
+| Exceptions on the pool thread | node-addon-api's `AsyncWorker::OnExecute` only catches `std::exception` (anything else would escape into libuv and terminate), and treats an **empty** `SetError` message as success. So `Run()` is wrapped in `catch (...)`, the exception kept as an `exception_ptr`, and classified on the main thread by `describe()` (`convert.cc`): `PsdError` keeps its code, `std::bad_alloc` is `too_large`, anything else `internal`. If building the result throws, the promise is rejected, not left pending. |
+| JS errors | A plain `Error` with `code` and (when known) `layerPath`; `lib/index.ts` turns it into a `PsdError` with the native error as `cause`. Unknown codes become `internal`. |
+| Validation | `lib/index.ts` checks arguments first (`TypeError`); the binary checks them again (`limits_from_js`, `TypeError`), so calling the `.node` directly can't pass garbage into the core. `inspect()`/`render()` are `async`, so a bad argument is a rejected promise, not a synchronous throw. |
+| `inspect()` behaviour | No `@design` layers is **not** an error: `slots` is empty (`render()` rejects with `no_design_slot`). Warnings come from building the layer tree plus `collect_blend_warnings()` (the `blend_mode_unsupported` warnings compositing would add; before step 4 inspect missed them). `group_options_ignored` is never emitted: groups with opacity, masks or a blend mode are composited properly. |
+| Error messages | PhotoshopAPI's exception text is its padded log line; `tidy_library_message()` turns it into "Couldn't parse the template: [Component] message". |
+
 ## Library-internal threading
 
 - 16 source files use `std::execution::par` / `par_unseq` (channel compression and decompression,
@@ -180,6 +191,12 @@ document's.
     the same (`warp_mesh_of` in `src/psd_document.cc`: control points evenly spaced, tolerance
     1e-4 × size → `create_homography_matrix(affine, non_affine) ×
     create_homography_matrix(unit square, affine)`; otherwise `surface()`).
+14. **Truncated or damaged files hung or aborted the process** (patch 0006). A file cut inside a
+    tagged block made `AdditionalLayerInfo::read` retry the same block forever (it treats every
+    exception as "unknown block, skip it"), and `PascalString::read` was `noexcept` while reading
+    from the file, so a cut inside an image resource called `std::terminate`. Checked with 749
+    truncation points over 7 corpus files: every `inspect` and `render` now ends in a result or
+    `internal`.
 
 ## Photoshop behaviours measured against stored composites
 
