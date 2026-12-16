@@ -10,6 +10,8 @@ if(PSD_USE_VCPKG AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
       CACHE FILEPATH "vcpkg toolchain")
   # Release-only static triplets (cmake/triplets): halves the dependency build time.
   set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/triplets" CACHE STRING "")
+  # Pinned port versions, in place of a baseline + overrides (cmake/vcpkg-ports/README.md).
+  set(VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vcpkg-ports" CACHE STRING "")
   if(NOT DEFINED VCPKG_TARGET_TRIPLET)
     execute_process(COMMAND uname -m OUTPUT_VARIABLE _psd_arch OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(_psd_arch MATCHES "^(arm64|aarch64)$")

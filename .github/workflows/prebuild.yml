@@ -29,10 +29,6 @@ jobs:
         with:
           submodules: recursive
           lfs: true
-      - name: Fetch vcpkg's history
-        # vcpkg resolves vcpkg.json's baseline and version overrides from its git history;
-        # the checkout clones submodules with depth 1.
-        run: git -C deps/PhotoshopAPI/thirdparty/vcpkg fetch --unshallow --quiet
       - name: Tools
         run: |
           brew install ninja autoconf automake libtool
@@ -51,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/vcpkg/archives
-          key: vcpkg-darwin-arm64-${{ steps.psapi.outputs.sha }}-${{ hashFiles('vcpkg.json', 'cmake/triplets/**') }}
+          key: vcpkg-darwin-arm64-${{ steps.psapi.outputs.sha }}-${{ hashFiles('vcpkg.json', 'cmake/triplets/**', 'cmake/vcpkg-ports/**') }}
           restore-keys: vcpkg-darwin-arm64-${{ steps.psapi.outputs.sha }}-
       - run: npm ci
       - run: npm run build
@@ -73,13 +69,10 @@ jobs:
         with:
           submodules: recursive
           lfs: true
-      - name: Fetch vcpkg's history
-        # The Docker build context takes vcpkg's git directory from .git/modules (see .dockerignore).
-        run: git -C deps/PhotoshopAPI/thirdparty/vcpkg fetch --unshallow --quiet
       - uses: docker/setup-buildx-action@v3
       - name: Build and test (docker/Dockerfile.build)
         # Layers are cached in the Actions cache: the vcpkg layer only rebuilds when vcpkg.json,
-        # the triplets or the vcpkg checkout (the submodule commit) change.
+        # the triplets, the pinned ports or the vcpkg checkout (the submodule commit) change.
         uses: docker/build-push-action@v6
         with:
           context: .

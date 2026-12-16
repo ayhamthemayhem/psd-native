@@ -15,18 +15,17 @@ WORKDIR /src
 
 # 1. PhotoshopAPI's dependencies (OpenImageIO and the rest), built by vcpkg into its binary cache
 #    (~/.cache/vcpkg), which the CMake configure below restores from. A layer of its own, so it is
-#    only rebuilt when vcpkg.json, the triplets or the vcpkg checkout change. vcpkg resolves the
-#    manifest's baseline and overrides from its git history: the submodule's git directory comes
-#    from the parent's .git/modules (see .dockerignore) and becomes the checkout's own .git.
+#    only rebuilt when vcpkg.json, the triplets, the pinned ports or the vcpkg checkout change (in
+#    CI too: its inputs are plain files, no git data; see cmake/vcpkg-ports/README.md).
 COPY deps/PhotoshopAPI/thirdparty/vcpkg deps/PhotoshopAPI/thirdparty/vcpkg
-COPY .git/modules/deps/PhotoshopAPI/modules/thirdparty/vcpkg deps/PhotoshopAPI/thirdparty/vcpkg/.git
 COPY vcpkg.json ./
 COPY cmake/triplets cmake/triplets
-RUN git config --file deps/PhotoshopAPI/thirdparty/vcpkg/.git/config --unset core.worktree \
-  && deps/PhotoshopAPI/thirdparty/vcpkg/bootstrap-vcpkg.sh -disableMetrics \
+COPY cmake/vcpkg-ports cmake/vcpkg-ports
+RUN deps/PhotoshopAPI/thirdparty/vcpkg/bootstrap-vcpkg.sh -disableMetrics \
   && triplet="$(uname -m | sed 's/^x86_64$/x64/; s/^aarch64$/arm64/')-linux-psd" \
   && deps/PhotoshopAPI/thirdparty/vcpkg/vcpkg install --triplet "$triplet" \
-       --overlay-triplets cmake/triplets --x-install-root /tmp/vcpkg_installed \
+       --overlay-triplets cmake/triplets --overlay-ports cmake/vcpkg-ports \
+       --x-install-root /tmp/vcpkg_installed \
   && rm -rf /tmp/vcpkg_installed deps/PhotoshopAPI/thirdparty/vcpkg/buildtrees \
        deps/PhotoshopAPI/thirdparty/vcpkg/packages
 
@@ -34,9 +33,9 @@ RUN git config --file deps/PhotoshopAPI/thirdparty/vcpkg/.git/config --unset cor
 COPY package.json package-lock.json ./
 RUN npm ci
 
-# 3. Build. The copied .git holds only vcpkg's history, already in place above.
+# 3. Build.
 COPY . .
-RUN rm -rf .git && npm run build
+RUN npm run build
 
 # 4. Test (C++ core tests, then the Node suite), then prebuilds/linux-x64/psd_native.node. A stage
 #    of its own, so `--target build` gives an image with everything built, for running single tests

@@ -286,15 +286,17 @@ time. To move to a new release:
    (the first command drops the applied patches).
 2. **Re-apply the patches.** `git -C deps/PhotoshopAPI apply --check ../../patches/<patch>` in order.
    Drop the ones the release fixed, refresh the rest, and update `patches/README.md`.
-3. **Sync `vcpkg.json`** with the submodule's: same `builtin-baseline` and overrides, keeping ours
-   where `vcpkg.json`'s comment says why (fmt, `openimageio[webp]`).
+3. **Sync the dependencies** with the submodule's `vcpkg.json`: the same dependencies in ours
+   (plus `openimageio[webp]`), and its overrides as pinned ports in `cmake/vcpkg-ports/` (keeping
+   fmt 11.2.0 unless the new pin compiles). Regenerate them with `tools/vcpkg-ports.sh`; see
+   `cmake/vcpkg-ports/README.md`.
 4. **Rebuild from scratch and run every test:** `rm -rf build && npm run build`,
    `build/psd_core_tests`, `npm test` (the golden tests are the gate), `tools/sanitize.sh`, and the
    Linux build. A golden test that newly fails means the release changed rendering: find out why
    before accepting it.
 5. **Update `docs/photoshopapi-notes.md`**: the confirmed API names, the quirks the core works around
    (some may be fixed upstream), build facts.
-6. Commit the submodule pointer, patches, `vcpkg.json` and notes together.
+6. Commit the submodule pointer, patches, `vcpkg.json`, the pinned ports and notes together.
 
 ## Licences
 
