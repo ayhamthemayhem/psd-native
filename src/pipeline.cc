@@ -19,6 +19,8 @@ double ms_since(Clock::time_point t0) {
 
 }  // namespace
 
+const char* photoshopapi_version() { return PSD_PHOTOSHOPAPI_VERSION; }
+
 InspectResult inspect(const std::string& template_path, const Limits& limits) {
   auto doc = PsdDocument::open(template_path, limits);
   InspectResult r;

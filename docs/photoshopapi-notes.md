@@ -21,6 +21,19 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | Build time (Apple M5 Pro, 18 cores) | vcpkg dependencies cold: **86 s** with the release-only triplet (148 s with the default debug+release triplet). PhotoshopAPI + spike: ~25 s. vcpkg's binary cache (`~/.cache/vcpkg/archives`) makes later configures take seconds. |
 | Noise | CMake 4 deprecation warning from `thirdparty/mio`; libc++ PSTL "loop not vectorized" warnings. Harmless. |
 
+## Node addon build (step 3)
+
+| Fact | Value |
+| --- | --- |
+| How | `npm run build` = `cmake-js compile --CDCMAKE_BUILD_TYPE=Release` (cmake-js 9, Ninja, into `build/`) then `tsc`. cmake-js passes `CMAKE_JS_INC` (`node-api-headers` + `node-addon-api`, no Node download), and adds `-D_FILE_OFFSET_BITS=64 -DBUILDING_NODE_EXTENSION` to every target's `CMAKE_CXX_FLAGS` and `-undefined dynamic_lookup` to shared links. |
+| Plain CMake builds | The `psd_native` target is only configured when `CMAKE_JS_INC` is set, so `build-spike/` (core, `psd_cli`, core tests) builds as before. |
+| Time (M5 Pro) | 22 s from an empty `build/` (vcpkg dependencies come from its binary cache in seconds; the rest is PhotoshopAPI and the core). |
+| Binary | `build/Release/psd_native.node`, 22.9 MB, everything static. macOS dependencies: system only (`libSystem`, `libc++`, `libcompression`, CoreFoundation, Security, ColorSync, CoreGraphics, IOKit). |
+| Exports | Only `napi_register_module_v1` and `node_api_module_get_api_version_v1` (`-exported_symbol` on macOS, `cmake/psd_native.map` version script on Linux). Without this the module exported 11,605 symbols (libpng, libjpeg, zlib, TIFF, OpenImageIO, …), which can clash with other native modules in the process, such as sharp. Loading both in one process was checked. |
+| Exceptions | `NODE_ADDON_API_CPP_EXCEPTIONS` plus `NODE_ADDON_API_CPP_EXCEPTIONS_ALL`: node-addon-api turns any C++ exception a synchronous callback throws (not only `Napi::Error`) into a JS error. |
+| `version()` | `addon` from `package.json` (read at configure time), `photoshopApi` from `PhotoshopAPI_VERSION` in the submodule's `CMakeLists.txt` (it has no version header; read with `get_directory_property` and returned by the core's `photoshopapi_version()`, so the glue doesn't include PhotoshopAPI), `napi` = the `NAPI_VERSION` the binary is built for (9; the running Node's is `process.versions.napi`). |
+| `npm test` | Node 24's `node --test` doesn't expand directory arguments ("Cannot find module …/test/unit"), so the script uses globs: `node --test 'test/unit/**/*.test.ts' 'test/golden/**/*.test.ts'` (Node 24 runs `.ts` directly). Helper scripts in `test/golden/` aren't picked up as tests. |
+
 ## Library-internal threading
 
 - 16 source files use `std::execution::par` / `par_unseq` (channel compression and decompression,

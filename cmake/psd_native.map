@@ -1,0 +1,10 @@
+/* Linux version script for psd_native.node: export only the Node-API entry points. Everything
+   from the static dependencies (libpng, libjpeg, zlib, TIFF, OpenImageIO, ...) stays local, so
+   other native modules in the same process (sharp's libvips) can't interpose or clash with it. */
+{
+  global:
+    napi_register_module_v1;
+    node_api_module_get_api_version_v1;
+  local:
+    *;
+};

@@ -1,0 +1,62 @@
+// Public types of @yourshop/psd-native.
+
+export type FitMode = 'cover' | 'contain' | 'stretch'
+
+export interface Slot {
+  name: string            // 'default' for a layer named exactly '@design', else the part after '@design:'
+  layerPath: string       // e.g. 'Mockup/Shirt/@design:front'
+  width: number           // smart object's original content size, px
+  height: number
+}
+
+export interface TemplateWarning {
+  code:
+    | 'layer_effects_ignored'
+    | 'adjustment_layer_skipped'
+    | 'blend_mode_unsupported'
+    | 'text_layer_rasterized'
+    | 'group_options_ignored'
+  layerPath: string
+  message: string         // plain-language, safe to show a store owner
+}
+
+export interface InspectResult {
+  width: number
+  height: number
+  bitDepth: 8 | 16 | 32
+  colorMode: 'rgb'
+  slots: Slot[]
+  warnings: TemplateWarning[]
+}
+
+export interface SlotInput {
+  artworkPath: string     // PNG, JPEG or WebP
+  fit?: FitMode           // default 'cover'
+  background?: [number, number, number, number] // RGBA 0-255, default transparent
+}
+
+export interface RenderRequest {
+  templatePath: string
+  slots: Record<string, SlotInput> // key = Slot.name
+  hideLayers?: string[]           // extra layer paths to skip
+}
+
+export interface RenderResult {
+  width: number
+  height: number
+  channels: 4
+  data: Buffer            // RGBA, 8-bit, sRGB, straight (non-premultiplied) alpha
+  warnings: TemplateWarning[]
+  timings: { loadMs: number; replaceMs: number; compositeMs: number }
+}
+
+export type PsdErrorCode =
+  | 'file_not_found'
+  | 'not_a_psd'
+  | 'unsupported_color_mode'
+  | 'too_large'
+  | 'no_design_slot'
+  | 'slot_not_found'
+  | 'artwork_invalid'
+  | 'smart_object_linked'
+  | 'internal'

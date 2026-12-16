@@ -13,4 +13,7 @@ InspectResult inspect(const std::string& template_path, const Limits& limits);
 
 RenderResult render(const RenderRequest& request);
 
+// The pinned PhotoshopAPI release, e.g. "0.9.1" (from its CMakeLists.txt at configure time).
+const char* photoshopapi_version();
+
 }  // namespace psdnative

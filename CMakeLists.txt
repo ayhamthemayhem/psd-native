@@ -63,6 +63,11 @@ endforeach()
 add_subdirectory(deps/PhotoshopAPI EXCLUDE_FROM_ALL)
 # Its headers count as system headers for our targets, so our warning flags don't flag its code.
 set_target_properties(PhotoshopAPI PROPERTIES SYSTEM TRUE)
+# Its release number, for version(): set in its CMakeLists.txt (it has no version header).
+get_directory_property(PSD_PHOTOSHOPAPI_VERSION DIRECTORY deps/PhotoshopAPI DEFINITION PhotoshopAPI_VERSION)
+if(NOT PSD_PHOTOSHOPAPI_VERSION)
+  message(FATAL_ERROR "Couldn't read PhotoshopAPI_VERSION from deps/PhotoshopAPI/CMakeLists.txt")
+endif()
 
 # Sanitizers must be set before any of our targets are created
 option(PSD_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
@@ -77,8 +82,40 @@ add_library(psd_core STATIC
   src/warp.cc)
 target_include_directories(psd_core PUBLIC src)
 target_link_libraries(psd_core PUBLIC PhotoshopAPI)
+target_compile_definitions(psd_core PRIVATE PSD_PHOTOSHOPAPI_VERSION="${PSD_PHOTOSHOPAPI_VERSION}")
 set(PSD_WARNINGS -Wall -Wextra)
 target_compile_options(psd_core PRIVATE ${PSD_WARNINGS})
+
+# Node addon. Only configured by cmake-js (`npm run build:native`), which passes the Node-API
+# headers in CMAKE_JS_INC; a plain CMake build (build-spike/) makes the core, CLI and tests only.
+if(CMAKE_JS_INC)
+  execute_process(COMMAND node -p "require('node-addon-api').include"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} OUTPUT_VARIABLE NAPI_INC OUTPUT_STRIP_TRAILING_WHITESPACE)
+  string(REPLACE "\"" "" NAPI_INC ${NAPI_INC})
+  # version().addon comes from package.json, so there's one place to bump it.
+  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/package.json PSD_PACKAGE_JSON)
+  string(JSON PSD_NATIVE_VERSION GET ${PSD_PACKAGE_JSON} version)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/package.json)
+
+  add_library(psd_native SHARED src/addon.cc ${CMAKE_JS_SRC})
+  set_target_properties(psd_native PROPERTIES PREFIX "" SUFFIX ".node")
+  target_include_directories(psd_native SYSTEM PRIVATE ${CMAKE_JS_INC} ${NAPI_INC})
+  target_link_libraries(psd_native PRIVATE psd_core ${CMAKE_JS_LIB})
+  # _ALL: node-addon-api turns any C++ exception a callback throws into a JS error, not only
+  # Napi::Error, so none can escape into Node.
+  target_compile_definitions(psd_native PRIVATE NAPI_VERSION=9 NODE_ADDON_API_CPP_EXCEPTIONS
+    NODE_ADDON_API_CPP_EXCEPTIONS_ALL PSD_NATIVE_VERSION="${PSD_NATIVE_VERSION}")
+  target_compile_options(psd_native PRIVATE ${PSD_WARNINGS})
+  # Export only the Node-API entry points; keep the static dependencies' symbols (libpng, zlib,
+  # TIFF, OpenImageIO, ...) local, so they can't clash with other native modules such as sharp.
+  if(APPLE)
+    target_link_options(psd_native PRIVATE -undefined dynamic_lookup
+      -Wl,-exported_symbol,_napi_register_module_v1 -Wl,-exported_symbol,_node_api_module_get_api_version_v1)
+  else()
+    target_link_options(psd_native PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/psd_native.map)
+    set_property(TARGET psd_native APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/psd_native.map)
+  endif()
+endif()
 
 # Spike / debug CLI, no Node
 add_executable(psd_cli tools/spike/main.cc)
