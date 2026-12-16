@@ -32,7 +32,7 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | Exports | Only `napi_register_module_v1` and `node_api_module_get_api_version_v1` (`-exported_symbol` on macOS, `cmake/psd_native.map` version script on Linux). Without this the module exported 11,605 symbols (libpng, libjpeg, zlib, TIFF, OpenImageIO, …), which can clash with other native modules in the process, such as sharp. Loading both in one process was checked. |
 | Exceptions | `NODE_ADDON_API_CPP_EXCEPTIONS` plus `NODE_ADDON_API_CPP_EXCEPTIONS_ALL`: node-addon-api turns any C++ exception a synchronous callback throws (not only `Napi::Error`) into a JS error. |
 | `version()` | `addon` from `package.json` (read at configure time), `photoshopApi` from `PhotoshopAPI_VERSION` in the submodule's `CMakeLists.txt` (it has no version header; read with `get_directory_property` and returned by the core's `photoshopapi_version()`, so the glue doesn't include PhotoshopAPI), `napi` = the `NAPI_VERSION` the binary is built for (9; the running Node's is `process.versions.napi`). |
-| `npm test` | Node 24's `node --test` doesn't expand directory arguments ("Cannot find module …/test/unit"), so the script uses globs: `node --test 'test/unit/**/*.test.ts' 'test/golden/**/*.test.ts'` (Node 24 runs `.ts` directly). Helper scripts in `test/golden/` aren't picked up as tests. |
+| `npm test` | Node 24's `node --test` doesn't expand directory arguments ("Cannot find module …/test/unit"), so the script uses globs: `node --test 'test/unit/**/*.test.ts' 'test/golden/**/*.test.ts'` (Node 24 runs `.ts` directly). Helper scripts in `test/golden/` aren't picked up as tests. Then `test/stress/` (the 20-parallel and 200-render tests) runs with `--test-concurrency=1`: run alongside the other test files, which `node --test` runs side by side, the timer test measured their CPU load too (72 ms gaps in the emulated Linux build, 13-15 ms alone). |
 
 ## Node glue (step 4)
 
@@ -66,7 +66,9 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
   **An exception thrown inside such a loop calls `std::terminate`**; patch 0002 makes them safe
   (see `patches/README.md`). On macOS, libc++'s PSTL backend is **libdispatch (GCD)**, which uses every
   core and isn't capped by us. On Linux, libstdc++ uses TBB if its headers are present, otherwise
-  runs serially (to confirm in step 7).
+  runs serially. **Confirmed in step 7: the Linux build has no TBB, so these loops run on the
+  calling thread** (one thread per render; preprocessor check: `_PSTL_PAR_BACKEND_SERIAL`).
+  See "Linux build (step 7)".
 - Channels are stored compressed in memory with blosc2 (`compressed-image`), which has its own
   `nthreads` setting per channel.
 - **c-blosc2 sets up global state lazily, with no synchronisation**, and PhotoshopAPI's first
@@ -81,7 +83,26 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
   Fix: `init_libraries()` (`psd_document.cc`), under `std::call_once` before PhotoshopAPI first
   runs, calls `blosc2_init()` and does one small shuffled compression on that one thread. After it:
   0 in 2,500, plus the fuzz reruns below. (Calling only `blosc2_init()` didn't help: still 3 in 2,500.)
-- So total threads ≈ libuv workers × the GCD pool. Keep render concurrency low (README).
+- So total threads ≈ libuv workers × the GCD pool on macOS. On Linux it's libuv workers, plus
+  blosc2's threads (`hardware_concurrency() / 2` per compression context). Keep render concurrency low (README).
+
+## Linux build (step 7)
+
+`docker build -f docker/Dockerfile.build .` builds in `node:24-bookworm` (GCC 12.2, CMake 3.25),
+runs the whole test suite, and leaves `prebuilds/linux-x64/psd_native.node` in the image.
+
+| Topic | Finding |
+| --- | --- |
+| Platform | `FROM --platform=${PSD_PLATFORM}`, default `linux/amd64`, so the same command builds linux-x64 on an Apple Silicon Mac. Docker Desktop runs it under Rosetta, which also runs PhotoshopAPI's AVX2 code. linux-arm64 (`PSD_PLATFORM=linux/arm64`) is untested. |
+| Time (M5 Pro, emulated x64) | vcpkg dependencies cold: 5.8 min (26 packages), in a layer of their own that only reruns when `vcpkg.json`, the triplets or the vcpkg checkout change. Build: ~1.5 min. Tests: ~1 min. |
+| **GCC 12 has no `<format>`** | compressed-image calls `std::format` 65 times and PhotoshopAPI 6 times; `<format>` arrived in GCC 13 (PhotoshopAPI's own Linux CI uses GCC 13). **There is no g++-13 for bookworm, backports included** (`apt-cache` offers g++-11 and g++-12; Clang 13–22, but its libc++ would mean rebuilding every vcpkg dependency against libc++ and shipping that runtime). Instead `cmake/compat/format` forwards `std::format` to fmt (already a PhotoshopAPI dependency; nothing else from `<format>` is used). It is used only when `check_include_file_cxx(format)` fails: on the include path, and force-included (`-include`) into C++ files, because some compressed-image headers call `std::format` without including `<format>` (newer standard libraries bring it in through `<chrono>`). PhotoshopAPI's `Logger.h` already has a GCC < 13 branch for its one chrono format. macOS is unaffected. |
+| vcpkg's git history | vcpkg resolves `vcpkg.json`'s baseline and version overrides from its own git history. The bundled vcpkg is a nested submodule whose `.git` is a file pointing into the parent's `.git/modules`, so the build context carries only that directory (`.dockerignore` exception) and the Dockerfile puts it in place as the checkout's `.git`. Every other `.git` is left out, so `git apply` (the patches) runs outside any repository and works as a plain patch tool. |
+| The binary | Needs only `libc`, `libm`, `libstdc++`, `libgcc_s`; newest symbol version `GLIBC_2.35` (bookworm has 2.36). Exports the two Node-API entry points. 34 MB, not stripped. **Loads and renders in a bare `node:24-bookworm-slim`** (no image libraries installed there): checked with the step 5 design template and the poster. |
+| Same output? | Corpus goldens: identical mismatch to macOS (0%, 0.0031%, 0.0031%, 0%, 0%). Linux x64 vs macOS arm64, same requests: at most 1 level in 0.02–0.04% of pixels (floating-point contraction and rounding differ). |
+| Parallel loops | Serial (no TBB, see Library-internal threading). Several renders at once still use the cores; a single render is slower than it could be. Linking TBB would need `libtbb12` in the production image too; not done. The emulated build can't say how much slower: measure on native x64 in CI (step 8). |
+| **Memory: glibc keeps freed memory** | 200 poster renders grew RSS by 250–400 MB (limit 150; macOS +50), still creeping at 400. Not a leak: glibc keeps freed memory in per-thread arenas, and its dynamic mmap threshold rises as large blocks are freed, so image-sized buffers stop being returned. Measured (emulated, 200 renders): default +307 MB; `MALLOC_MMAP_THRESHOLD_=131072` +35 MB but 14% slower and process-wide; jemalloc (`LD_PRELOAD`) +180 MB; `malloc_trim(0)` after each operation +59 MB, flat over 400 renders, ~3% slower (5–7 ms of ~205). `PromiseWorker::Execute` calls `malloc_trim(0)` after `Run()` on glibc: it only hands back memory already freed, and changes nothing for the rest of the process. |
+| Load test in the full suite | `node --test` runs test files side by side; in the emulated build the 20-parallel test then saw 39–72 ms timer gaps (13–15 ms alone). `test/stress/` now runs after the rest, one file at a time. |
+| `node-gyp-build` order | It loads `build/Release/*.node` before `prebuilds/`. A Mac checkout with a Mac build, mounted into a Linux container, loads the Mach-O file and fails ("invalid ELF header"). The published package has no `build/`. |
 
 ## Sanitizers (step 6)
 

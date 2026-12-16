@@ -1,0 +1,45 @@
+# linux-x64 (glibc) build: compiles the addon, runs the whole test suite, then makes the prebuild.
+#
+#   docker build -f docker/Dockerfile.build .
+#
+# Builds linux/amd64 by default, on an Apple Silicon Mac too (Docker Desktop runs it under Rosetta).
+# PSD_PLATFORM=linux/arm64 would build the optional linux-arm64 prebuild; that isn't tested yet
+# (vcpkg also needs VCPKG_FORCE_SYSTEM_BINARIES=1 on arm64 Linux).
+ARG PSD_PLATFORM=linux/amd64
+FROM --platform=${PSD_PLATFORM} node:24-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake ninja-build git pkg-config \
+    autoconf automake libtool curl zip unzip tar \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+
+# 1. PhotoshopAPI's dependencies (OpenImageIO and the rest), built by vcpkg into its binary cache
+#    (~/.cache/vcpkg), which the CMake configure below restores from. A layer of its own, so it is
+#    only rebuilt when vcpkg.json, the triplets or the vcpkg checkout change. vcpkg resolves the
+#    manifest's baseline and overrides from its git history: the submodule's git directory comes
+#    from the parent's .git/modules (see .dockerignore) and becomes the checkout's own .git.
+COPY deps/PhotoshopAPI/thirdparty/vcpkg deps/PhotoshopAPI/thirdparty/vcpkg
+COPY .git/modules/deps/PhotoshopAPI/modules/thirdparty/vcpkg deps/PhotoshopAPI/thirdparty/vcpkg/.git
+COPY vcpkg.json ./
+COPY cmake/triplets cmake/triplets
+RUN git config --file deps/PhotoshopAPI/thirdparty/vcpkg/.git/config --unset core.worktree \
+  && deps/PhotoshopAPI/thirdparty/vcpkg/bootstrap-vcpkg.sh -disableMetrics \
+  && triplet="$(uname -m | sed 's/^x86_64$/x64/; s/^aarch64$/arm64/')-linux-psd" \
+  && deps/PhotoshopAPI/thirdparty/vcpkg/vcpkg install --triplet "$triplet" \
+       --overlay-triplets cmake/triplets --x-install-root /tmp/vcpkg_installed \
+  && rm -rf /tmp/vcpkg_installed deps/PhotoshopAPI/thirdparty/vcpkg/buildtrees \
+       deps/PhotoshopAPI/thirdparty/vcpkg/packages
+
+# 2. npm packages (sharp, ag-psd, ... for the tests; cmake-js and TypeScript for the build).
+COPY package.json package-lock.json ./
+RUN npm ci
+
+# 3. Build. The copied .git holds only vcpkg's history, already in place above.
+COPY . .
+RUN rm -rf .git && npm run build
+
+# 4. Test, then prebuilds/linux-x64/psd_native.node. A stage of its own, so `--target build` gives
+#    an image with everything built, for running single tests by hand.
+FROM build AS test
+RUN npm test
+RUN npm run package:prebuild

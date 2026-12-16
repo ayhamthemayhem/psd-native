@@ -1,0 +1,20 @@
+// Stand-in for <format>, for standard libraries that don't have it: GCC 12's libstdc++, the
+// compiler of Debian bookworm (node:24-bookworm). Only when the compiler's own <format> is
+// missing, CMakeLists.txt puts this directory on the include path and includes this file into
+// every C++ file (`-include`), since some compressed-image headers rely on <format> arriving
+// through other standard headers, as it does in newer standard libraries.
+//
+// PhotoshopAPI and compressed-image only ever call std::format(...) (71 calls, no formatter
+// specialisations, no format_string parameters), so that one name is forwarded to fmt, which
+// std::format was standardised from and which PhotoshopAPI already links. Adding a name to std is
+// formally undefined; here the standard library has no std::format of its own to clash with.
+#pragma once
+
+// Targets that don't link fmt (simdutf, ...) don't call std::format either.
+#if __has_include(<fmt/format.h>)
+#include <fmt/format.h>
+
+namespace std {
+using fmt::format;
+}
+#endif

@@ -1,5 +1,6 @@
 // Renders run off the main thread: 20 at once all resolve, give the same bytes as one at a time,
-// and a timer keeps firing on time while they run.
+// and a timer keeps firing on time while they run. npm test runs test/stress after the other tests,
+// one file at a time: other test processes busy on the same CPUs would show up as timer gaps.
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { after, before, test } from 'node:test'

@@ -10,6 +10,9 @@
 #include <napi.h>
 
 #include <exception>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include "convert.h"
 
@@ -34,6 +37,13 @@ class PromiseWorker : public Napi::AsyncWorker {
       failure_ = std::current_exception();
       SetError("failed");  // any non-empty text: the real error is failure_
     }
+#if defined(__GLIBC__)
+    // Hand the operation's freed memory back to the OS. glibc keeps freed memory in its per-thread
+    // arenas, and raises its mmap threshold as large blocks are freed, so image-sized buffers end
+    // up in arenas that never shrink: without this, 200 renders of a poster grow RSS by 250-400 MB
+    // on Linux (+60 MB with it; macOS's allocator returns the memory itself). Costs ~3% of a render.
+    malloc_trim(0);
+#endif
   }
 
   void OnOK() final {

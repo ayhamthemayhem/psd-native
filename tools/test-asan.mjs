@@ -12,7 +12,7 @@ const runtime = process.env.PSD_ASAN_RUNTIME
 if (!runtime) throw new Error('PSD_ASAN_RUNTIME must name the ASan runtime dylib')
 process.env.DYLD_INSERT_LIBRARIES = runtime
 
-const stream = run({ globPatterns: ['test/unit/**/*.test.ts', 'test/golden/**/*.test.ts'] })
+const stream = run({ globPatterns: ['test/unit/**/*.test.ts', 'test/golden/**/*.test.ts', 'test/stress/**/*.test.ts'] })
 stream.on('test:fail', () => {
   process.exitCode = 1
 })

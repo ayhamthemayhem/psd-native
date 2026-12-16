@@ -86,6 +86,17 @@ if(PSD_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# GCC 12 (Debian bookworm, the Linux build image) has no <format>, which compressed-image uses;
+# cmake/compat/format forwards std::format to fmt. Newer compilers use their own. It is also
+# included into every C++ file, because several compressed-image headers call std::format without
+# including <format> (newer standard libraries bring it in through <chrono> and others).
+include(CheckIncludeFileCXX)
+check_include_file_cxx(format PSD_HAVE_STD_FORMAT)
+if(NOT PSD_HAVE_STD_FORMAT)
+  include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_SOURCE_DIR}/cmake/compat)
+  string(APPEND CMAKE_CXX_FLAGS " -include ${CMAKE_CURRENT_SOURCE_DIR}/cmake/compat/format")
+endif()
+
 add_subdirectory(deps/PhotoshopAPI EXCLUDE_FROM_ALL)
 # Its headers count as system headers for our targets, so our warning flags don't flag its code.
 set_target_properties(PhotoshopAPI PROPERTIES SYSTEM TRUE)

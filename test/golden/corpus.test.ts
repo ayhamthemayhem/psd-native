@@ -40,13 +40,14 @@ const cases: Case[] = [
 
 describe('golden: corpus templates against the composite Photoshop saved', () => {
   for (const c of cases) {
-    test(c.name, async () => {
+    test(c.name, async (t) => {
       const templatePath = c.template(f)
       const expected = readStoredComposite(templatePath)
       assert.ok(expected && !isPlaceholder(expected), 'the template has a real stored composite')
       const slots = Object.fromEntries(c.slots.map((name) => [name, { artworkPath: f.uvGrid }]))
       const r = await render({ templatePath, slots })
-      assertGolden(c.name, r, expected, { warp: c.warp })
+      const mismatch = assertGolden(c.name, r, expected, { warp: c.warp })
+      t.diagnostic(`${mismatch.toFixed(4)}% of pixels differ`)
     })
   }
 })

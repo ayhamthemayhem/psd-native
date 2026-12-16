@@ -1,0 +1,25 @@
+# Build context for docker/Dockerfile.build.
+
+# Build outputs and installed packages: the image makes its own.
+node_modules
+build
+build-*
+dist
+prebuilds
+test/output
+vcpkg_installed
+**/*.log
+**/.DS_Store
+
+# vcpkg's build products from the host, and its macOS binary.
+deps/PhotoshopAPI/thirdparty/vcpkg/buildtrees
+deps/PhotoshopAPI/thirdparty/vcpkg/downloads
+deps/PhotoshopAPI/thirdparty/vcpkg/packages
+deps/PhotoshopAPI/thirdparty/vcpkg/installed
+deps/PhotoshopAPI/thirdparty/vcpkg/vcpkg
+
+# Git. The submodules' .git files point into the parent's .git/modules, which isn't sent; only
+# vcpkg's history is, because vcpkg resolves vcpkg.json's baseline and version overrides from it.
+.git
+**/.git
+!.git/modules/deps/PhotoshopAPI/modules/thirdparty/vcpkg
