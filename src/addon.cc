@@ -1,4 +1,4 @@
-// Node-API entry point: version() and inspect(); render() is added in step 5.
+// Node-API entry point: version(), inspect() and render().
 // Like all of the Node glue, it never includes PhotoshopAPI: it only calls the core.
 #include <napi.h>
 
@@ -7,6 +7,7 @@
 
 #include "convert.h"
 #include "inspect_worker.h"
+#include "render_worker.h"
 #include "pipeline.h"
 
 namespace psdnative {
@@ -36,9 +37,22 @@ Napi::Value Inspect(const Napi::CallbackInfo& info) {
   return promise;
 }
 
+// render(request, opts?): Promise<RenderResult>. `request` is the normalised form lib/index.ts builds
+// (slots as an array of { name, artworkPath, fit, background }); see render_request_from_js.
+Napi::Value Render(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  RenderRequest request = render_request_from_js(env, info.Length() > 0 ? info[0] : env.Undefined(),
+                                                 info.Length() > 1 ? info[1] : env.Undefined());
+  auto* worker = new RenderWorker(env, std::move(request));  // deletes itself when done
+  Napi::Promise promise = worker->Promise();
+  worker->Queue();
+  return promise;
+}
+
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("version", Napi::Function::New(env, Version, "version"));
   exports.Set("inspect", Napi::Function::New(env, Inspect, "inspect"));
+  exports.Set("render", Napi::Function::New(env, Render, "render"));
   return exports;
 }
 

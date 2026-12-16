@@ -4,8 +4,8 @@ import { after, before, describe, test } from 'node:test'
 
 import { inspect, PsdError } from '../../dist/index.js'
 import type { InspectResult, PsdErrorCode } from '../../dist/index.js'
-import { corpus, fixtures } from './helpers/fixtures.ts'
-import type { Fixtures } from './helpers/fixtures.ts'
+import { corpus, fixtures } from '../helpers/fixtures.ts'
+import type { Fixtures } from '../helpers/fixtures.ts'
 
 let f: Fixtures
 before(async () => {

@@ -24,7 +24,9 @@ smart object replaced by the named artwork (File → Export → PNG, 100%).
 codes that must appear. The cases in `fixtures.json` are a first guess: **edit each case's artwork
 and fit to match what was used for the Photoshop export.**
 
-Run: `node test/golden/fixtures.mjs` (cases whose files are missing are reported as skipped).
+`npm test` runs them through `render()` (`test/golden/fixtures.test.ts`); cases whose files are
+missing are reported as skipped. `PSD_FIXTURES_DIR=<dir>` points the runner at another folder with
+the same layout.
 
 ## Needed
 
@@ -46,4 +48,5 @@ Each `*.expected.png` is the template rendered by Photoshop with its `@design` s
 object(s) replaced by the artwork named in `fixtures.json`.
 
 Until these land, `test/unit` builds stand-ins at test time from the PhotoshopAPI submodule's
-corpus and ag-psd (`test/unit/helpers/fixtures.ts`).
+corpus and ag-psd (`test/helpers/fixtures.ts`), and `test/golden/corpus.test.ts` checks
+`render()` against the composites Photoshop saved in corpus files.

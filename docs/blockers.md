@@ -43,10 +43,10 @@ The files are the owner's and private, so they aren't in the repository; neither
 script that ran the comparison (it is tied to that folder layout).
 
 **Ready for the fixtures.** `test/fixtures/fixtures.json` lists the spec's cases and
-`node test/golden/fixtures.mjs` runs them through `psd_cli` (0.5% limit, 1.5% for warp cases,
-`actual` and `diff` PNGs to `test/output/golden/` on failure); missing fixtures show as skipped.
-The runner was checked on stand-in fixtures (a pass, a wrong-artwork failure, an expected-error
-case).
+`test/golden/fixtures.test.ts` (part of `npm test` since step 5) renders them through `render()`
+(0.5% limit, 1.5% for warp cases, `actual` and `diff` PNGs to `test/output/golden/` on failure);
+missing fixtures show as skipped. Until step 5 the same runner used `psd_cli`; it was checked on
+stand-in fixtures (a pass, a wrong-artwork failure, an expected-error case).
 
 **Options.**
 
@@ -56,15 +56,30 @@ case).
    workflow end to end.)*
 2. Make lossless fixtures from the real templates: in Photoshop, export 2–3 of the batch renders
    as PNG (same artwork), keep them outside the repo, and point
-   `node test/golden/fixtures.mjs --fixtures <dir>` at them. This gives a strict golden check on
+   `PSD_FIXTURES_DIR=<dir> node --test test/golden/fixtures.test.ts` at them. This gives a strict golden check on
    the owner's own templates.
 3. Provide the spec's fixtures (templates, `art-*.png`, `*.expected.png`) and adjust the
-   artwork/fit per case in `fixtures.json`; then run `node test/golden/fixtures.mjs`.
+   artwork/fit per case in `fixtures.json`; then run `npm test`.
 
 ## Steps 4 and 5: spec fixtures still missing (not blocking)
 
-The unit tests build stand-ins at test time (`test/unit/helpers/fixtures.ts`): Photoshop-made
-files from the PhotoshopAPI submodule's corpus, some with layers renamed to `@design` names
-(same-length byte edits), plus small ag-psd files for cases the corpus lacks (adjustment layer,
-dissolve, linked smart object, flattened document). Every `inspect()` warning and error case is
+The unit tests build stand-ins at test time (`test/helpers/fixtures.ts`): Photoshop-made files
+from the PhotoshopAPI submodule's corpus, some with layers renamed to `@design` names (same-length
+byte edits), plus small ag-psd files for cases the corpus lacks (two slots with one in a group, an
+`@hide` layer, a hidden layer, adjustment layer, dissolve, linked smart object, flattened
+document) and artwork made with sharp. Every `inspect()` and `render()` warning and error code is
 covered this way. When the spec fixtures land, add them to the same tests.
+
+**Step 5's done check ("every golden test passes on macOS")** runs on what exists:
+
+- `test/golden/corpus.test.ts`, 5 cases, all pass. Corpus templates rendered through `render()`
+  against the composite Photoshop saved in each file. With each slot filled with the image its
+  smart object embeds (`uv_grid_512.jpg`), our replace path (fit, transform, warp) has to
+  reproduce Photoshop's own rendering of it. 10 smart objects (none, perspective, warp, quilt warp,
+  with and without bounding-box changes): 0.0031% of pixels differ; as-is: 0%; a 512 px image
+  into a 32 px PSD and PSB: 0%.
+- `test/golden/fixtures.test.ts`, the 10 spec cases: **skipped**, the files don't exist yet.
+
+So the spec's golden check is ready but has not run on its own fixtures. The step 2 real-mockup
+comparison (14/36 at the strict threshold against lossy WebP references) is still the only check on
+the owner's own templates.

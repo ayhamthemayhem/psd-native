@@ -45,6 +45,18 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | `inspect()` behaviour | No `@design` layers is **not** an error: `slots` is empty (`render()` rejects with `no_design_slot`). Warnings come from building the layer tree plus `collect_blend_warnings()` (the `blend_mode_unsupported` warnings compositing would add; before step 4 inspect missed them). `group_options_ignored` is never emitted: groups with opacity, masks or a blend mode are composited properly. |
 | Error messages | PhotoshopAPI's exception text is its padded log line; `tidy_library_message()` turns it into "Couldn't parse the template: [Component] message". |
 
+## `render()` (step 5)
+
+| Fact | Value |
+| --- | --- |
+| Request | `lib/index.ts` validates the request and hands the binary a normalised copy: slots as an array of `{ name, artworkPath, fit, background? }` (fit defaulted to `cover`), `hideLayers` as an array. `render_request_from_js()` (`convert.cc`) reads it into a `RenderRequest` on the main thread, so the pool thread never touches JS values. |
+| Pixels | `Napi::Buffer::New` over the core's `std::vector<uint8_t>`: the vector moves onto the heap and the finalizer deletes it, so the RGBA is never copied. `data.buffer.byteLength === data.length` and `byteOffset === 0` (not a pool slice). The size is reported with `AdjustExternalMemory` (+ on creation, − in the finalizer), so V8 sees the memory and collects sooner under load. External buffers need a V8 without the memory sandbox: true of Node 24; Electron would need `Buffer::NewOrCopy` (a copy). |
+| Order of checks | Template header limits → template parsed → `no_design_slot` → every requested slot exists (`slot_not_found`) → artwork read, one slot at a time (`file_not_found` / `too_large` / `artwork_invalid`). So a wrong slot name fails before any artwork is decoded. |
+| `hideLayers` | Full layer paths (`Group/Layer`), matched exactly; hiding a group hides everything in it. Paths that match nothing are ignored, not an error. |
+| Layer names over 31 characters | The legacy layer-record name keeps only 31 characters; PhotoshopAPI reads the full Unicode name (`luni`), so long `@design:<name>` slot names work. |
+| stderr noise | OpenImageIO's PNG reader uses libpng's default error handler, so a corrupt PNG prints one `libpng error: …` line to stderr before the render rejects with `artwork_invalid`. Nothing else prints (PhotoshopAPI's logger is quiet, patch 0001). |
+| Timings | `loadMs` covers opening the template and checking the request's slots; `replaceMs` decoding and placing the artwork (mostly JPEG/PNG decode); `compositeMs` compositing plus conversion to 8-bit RGBA. |
+
 ## Library-internal threading
 
 - 16 source files use `std::execution::par` / `par_unseq` (channel compression and decompression,

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import type { InspectResult, PsdErrorCode } from './types.js'
+import type { FitMode, InspectResult, PsdErrorCode, RenderRequest, RenderResult } from './types.js'
 
 export type * from './types.js'
 
@@ -13,10 +13,18 @@ interface LimitOptions {
   maxEdge?: number
 }
 
+// The request as the binary takes it: slots as an array, defaults filled in.
+interface NativeRenderRequest {
+  templatePath: string
+  slots: Array<{ name: string; artworkPath: string; fit: FitMode; background?: [number, number, number, number] }>
+  hideLayers: string[]
+}
+
 // What the binary exports (src/addon.cc). Its errors are plain Errors with `code` / `layerPath`.
 interface NativeAddon {
   version(): { addon: string; photoshopApi: string; napi: number }
   inspect(templatePath: string, opts: LimitOptions): Promise<InspectResult>
+  render(request: NativeRenderRequest, opts: LimitOptions): Promise<RenderResult>
 }
 
 const require = createRequire(import.meta.url)
@@ -64,7 +72,62 @@ export async function inspect(templatePath: string, opts?: LimitOptions): Promis
   }
 }
 
+/**
+ * Replace the requested slots with artwork, composite every visible layer and return 8-bit RGBA
+ * pixels (sRGB, straight alpha). Slots the request doesn't name keep their contents. Runs off the
+ * main thread; `data` is the native buffer itself (no copy).
+ */
+export async function render(request: RenderRequest, opts?: LimitOptions): Promise<RenderResult> {
+  const req = checkRequest(request)
+  const limits = checkLimits(opts)
+  try {
+    return await native.render(req, limits)
+  } catch (error) {
+    throw toPsdError(error)
+  }
+}
+
 // --- validation (TypeError, before any native code runs) ---
+
+const FIT_MODES: ReadonlySet<unknown> = new Set<FitMode>(['cover', 'contain', 'stretch'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function checkRequest(request: unknown): NativeRenderRequest {
+  if (!isPlainObject(request)) throw new TypeError('request must be an object')
+  const templatePath = checkPath('request.templatePath', request.templatePath)
+  if (!isPlainObject(request.slots)) throw new TypeError('request.slots must be an object (slot name -> SlotInput)')
+  const slots: NativeRenderRequest['slots'] = []
+  for (const [name, input] of Object.entries(request.slots)) {
+    const where = `request.slots[${JSON.stringify(name)}]`
+    if (!isPlainObject(input)) throw new TypeError(`${where} must be an object`)
+    const artworkPath = checkPath(`${where}.artworkPath`, input.artworkPath)
+    const fit = input.fit ?? 'cover'
+    if (!FIT_MODES.has(fit)) throw new TypeError(`${where}.fit must be 'cover', 'contain' or 'stretch'`)
+    const entry: NativeRenderRequest['slots'][number] = { name, artworkPath, fit: fit as FitMode }
+    if (input.background !== undefined) entry.background = checkBackground(`${where}.background`, input.background)
+    slots.push(entry)
+  }
+  let hideLayers: string[] = []
+  if (request.hideLayers !== undefined) {
+    if (!Array.isArray(request.hideLayers) || !request.hideLayers.every((h) => typeof h === 'string')) {
+      throw new TypeError('request.hideLayers must be an array of strings')
+    }
+    hideLayers = [...request.hideLayers]
+  }
+  return { templatePath, slots, hideLayers }
+}
+
+function checkBackground(name: string, value: unknown): [number, number, number, number] {
+  if (!Array.isArray(value) || value.length !== 4 || !value.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
+    throw new TypeError(`${name} must be [r, g, b, a] with whole numbers 0-255`)
+  }
+  return [value[0], value[1], value[2], value[3]]
+}
 
 function checkPath(name: string, value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) throw new TypeError(`${name} must be a non-empty string`)

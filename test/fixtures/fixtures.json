@@ -1,5 +1,5 @@
 {
-  "comment": "Golden cases for test/golden/fixtures.mjs. Paths are relative to this folder. slots: slot name -> artwork and fit (cover by default). warp: allows 1.5% instead of 0.5%. expectError: the PsdErrorCode the render must fail with. expectWarnings: warning codes that must appear. Edit the artwork and fit of each case to match what was used for the Photoshop export.",
+  "comment": "Golden cases for test/golden/fixtures.test.ts. Paths are relative to this folder. slots: slot name -> artwork and fit (cover by default). warp: allows 1.5% instead of 0.5%. expectError: the PsdErrorCode the render must fail with. expectWarnings: warning codes that must appear. Edit the artwork and fit of each case to match what was used for the Photoshop export.",
   "cases": [
     {
       "name": "flat-poster",

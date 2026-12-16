@@ -5,5 +5,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["test/unit/**/*.ts", "test/golden/**/*.ts"]
+  "include": ["test/unit/**/*.ts", "test/golden/**/*.ts", "test/helpers/**/*.ts"]
 }

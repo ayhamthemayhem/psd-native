@@ -97,7 +97,7 @@ if(CMAKE_JS_INC)
   string(JSON PSD_NATIVE_VERSION GET ${PSD_PACKAGE_JSON} version)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/package.json)
 
-  add_library(psd_native SHARED src/addon.cc src/convert.cc src/inspect_worker.cc ${CMAKE_JS_SRC})
+  add_library(psd_native SHARED src/addon.cc src/convert.cc src/inspect_worker.cc src/render_worker.cc ${CMAKE_JS_SRC})
   set_target_properties(psd_native PROPERTIES PREFIX "" SUFFIX ".node")
   target_include_directories(psd_native SYSTEM PRIVATE ${CMAKE_JS_INC} ${NAPI_INC})
   target_link_libraries(psd_native PRIVATE psd_core ${CMAKE_JS_LIB})
