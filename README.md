@@ -21,8 +21,9 @@ await sharp(out.data, { raw: { width: out.width, height: out.height, channels: 4
 ```
 
 - [Install](#install) · [Platforms](#platforms) · [API](#api) · [Templates](#template-authoring-rules) ·
+  [Command line](#trying-templates-from-the-command-line) ·
   [Threads and memory](#threads-memory-and-the-worker-process) · [Crashes](#crashes) ·
-  [Production image](#production-docker-image)
+  [Adonis queue job](#in-an-adonis-queue-job) · [Production image](#production-docker-image)
 - Maintainers: [Building](#building-from-source) · [Tests](#tests) · [Releases](#ci-and-releases) ·
   [Updating PhotoshopAPI](#updating-photoshopapi) · [Licences](#licences)
 
@@ -177,6 +178,31 @@ Each warning has a `message` in plain language, safe to show to a store owner.
 Results were measured against the composites Photoshop stores in its files (golden tests, see
 `docs/photoshopapi-notes.md` for the details and the known differences).
 
+## Trying templates from the command line
+
+`tools/render-cli.ts` renders one mockup from a checkout of this repository (after `npm run build`;
+it isn't part of the package). Use it to check a template before it goes live, or to script
+renders:
+
+```sh
+node tools/render-cli.ts tee-front.psd art.png out.webp            # the template's only slot
+node tools/render-cli.ts two-slots.psb front=a.png back=b.jpg out.png --fit contain
+node tools/render-cli.ts tee-front.psd art.png out.jpg --max-size 2000 --quality 85
+node tools/render-cli.ts tee-front.psd --inspect                   # size, slots, warnings
+```
+
+The output format follows the extension (`.webp`, `.png`, `.jpg`, `.avif`, `.tiff`; JPEG turns
+transparency white). It prints the size and where the time went, plus any template warnings:
+
+```
+out.webp: 2000×1600 webp, 228 KB | load 10 ms, replace 329 ms, composite 21 ms, encode 132 ms | 562 ms since the process started
+```
+
+Other options: `--hide <layerPath>` (repeatable), `--max-edge`/`--max-bytes` (the limits; artwork
+over 10,000 px a side needs `--max-edge`), `--json` for a machine-readable result. Exit code 1 means
+the render or the output failed (`error <code>: ...` when the template or artwork was rejected), 2
+bad arguments. `--help` lists everything.
+
 ## Threads, memory and the worker process
 
 - **Run it in the queue worker process, never in the HTTP server process** (see [Crashes](#crashes)).
@@ -212,6 +238,40 @@ AddressSanitizer found two such crashes, both fixed) and turns everything it can
 - run renders in a worker process that the queue (or a process manager) restarts when it dies;
 - treat a job whose worker died as failed for that template, and don't retry it forever.
 
+## In an Adonis queue job
+
+`examples/adonis-job.ts` is a complete job for [`@adonisjs/queue`](https://docs.adonisjs.com/guides/digging-deeper/queues)
+(AdonisJS 7.6+; the package is experimental, so pin its version) that renders a mockup and uploads
+it as WebP with [Drive](https://docs.adonisjs.com/guides/digging-deeper/drive). It goes in the app
+as `app/jobs/render_mockup.ts`, with `examples/mockup-renderer.ts` (render + WebP encode, no Adonis)
+as `app/services/mockup_renderer.ts`.
+
+```ts
+await RenderMockup.dispatch({
+  templateKey: 'templates/tee-front.psd',   // Drive keys
+  artworkKey: 'uploads/art-123.png',
+  outputKey: 'mockups/123/tee-front.webp',
+})
+```
+
+```sh
+UV_THREADPOOL_SIZE=8 node ace queue:work --queue=mockups --concurrency=2
+```
+
+What it does, and why:
+
+- **psd-native is imported inside `execute()`**, not at the top of the file. Dispatching imports the
+  job file in the HTTP process, which must never load the addon ([Crashes](#crashes)).
+- **Templates are kept on local disk** between jobs (`render()` reads files), named by the
+  storage key and its etag, so a template replaced in storage is fetched again. Downloads land in a
+  temporary file that is renamed into place, so parallel jobs never read half a template. Old copies
+  stay: clear the folder (`MOCKUP_TEMPLATE_CACHE`, default under the OS temp dir) on deploy.
+- **Template and artwork problems are not retried**: a `PsdError` other than `internal` fails the
+  same way every time, so the job logs it and finishes (that is where to mark the mockup as failed
+  and show the store owner `error.code`). Storage, network and `internal` errors are thrown, and the
+  queue retries them (`maxRetries: 2`).
+- Output: WebP, quality 88, at most 2000 px a side.
+
 ## Production Docker image
 
 Use a Debian-based image, `node:24-bookworm-slim` or newer. **No extra packages are needed**: the
@@ -241,7 +301,7 @@ mount a checkout that has a macOS build into a Linux container: Linux would pick
 ## Tests
 
 ```sh
-npm test                   # unit tests, golden tests, then the stress tests one file at a time
+npm test                   # unit tests (with the CLI and the Adonis example's renderer), golden tests, then the stress tests
 build/psd_core_tests       # C++ core tests (blending, fitting, warps, error mapping)
 npm run typecheck
 tools/sanitize.sh          # macOS: AddressSanitizer + UBSan over the core, the corpus and npm test

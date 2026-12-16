@@ -87,3 +87,11 @@ shading layer and a frame: about 100 ms per render). Swap in the real file when 
 So the spec's golden check is ready but has not run on its own fixtures. The step 2 real-mockup
 comparison (14/36 at the strict threshold against lossy WebP references) is still the only check on
 the owner's own templates.
+
+## Step 9: done check run on real templates (not blocking)
+
+The check is `node tools/render-cli.ts test/fixtures/tshirt-shading.psd test/fixtures/art-square.png
+out.webp` (correct, under 5 s). Those two files are still missing, so it ran on the spec owner's 6
+landscape production mockups instead (`docs/photoshopapi-notes.md`, "Integration helpers (step 9)"):
+0.56–0.59 s per run, 0.001–0.15% of pixels differing from Photoshop's own renders. Re-run the exact
+command when the fixtures land.
