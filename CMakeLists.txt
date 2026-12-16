@@ -42,23 +42,49 @@ foreach(opt TESTS EXAMPLES BENCHMARKS DOCS PYTHON)
 endforeach()
 set(FMT_SYSTEM_HEADERS ON)
 
-# Local patches to the submodule (see patches/README.md). Applied once, idempotently.
+# Local patches to the submodule (see patches/README.md), applied in order, once. Each patch is a
+# diff on top of the ones before it, and a later patch may change lines an earlier one added, so an
+# earlier patch can stop reversing cleanly once a later one is in. So: the submodule has patches
+# 1..m applied, where m is the last patch that reverses cleanly (0 if none); apply m+1..N.
 find_package(Git REQUIRED)
 file(GLOB PSD_PSAPI_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/patches/photoshopapi-*.patch)
-foreach(patch IN LISTS PSD_PSAPI_PATCHES)
+list(SORT PSD_PSAPI_PATCHES)
+list(LENGTH PSD_PSAPI_PATCHES psd_patch_count)
+set(psd_patches_applied 0)
+set(i ${psd_patch_count})
+while(i GREATER 0)
+  math(EXPR idx "${i} - 1")
+  list(GET PSD_PSAPI_PATCHES ${idx} patch)
   execute_process(COMMAND ${GIT_EXECUTABLE} apply --reverse --check ${patch}
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/deps/PhotoshopAPI
-    RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
-  if(NOT already_applied EQUAL 0)
+    RESULT_VARIABLE reverses OUTPUT_QUIET ERROR_QUIET)
+  if(reverses EQUAL 0)
+    set(psd_patches_applied ${i})
+    break()
+  endif()
+  math(EXPR i "${i} - 1")
+endwhile()
+set(i 0)
+foreach(patch IN LISTS PSD_PSAPI_PATCHES)
+  math(EXPR i "${i} + 1")
+  if(i GREATER psd_patches_applied)
     execute_process(COMMAND ${GIT_EXECUTABLE} apply ${patch}
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/deps/PhotoshopAPI
       RESULT_VARIABLE patch_result)
     if(NOT patch_result EQUAL 0)
-      message(FATAL_ERROR "Couldn't apply ${patch} to deps/PhotoshopAPI")
+      message(FATAL_ERROR "Couldn't apply ${patch} to deps/PhotoshopAPI (patches 1-${psd_patches_applied} look applied)")
     endif()
     message(STATUS "Applied ${patch}")
   endif()
 endforeach()
+
+# Sanitizers: set before PhotoshopAPI is added, so its parser is instrumented as well as our code.
+# (vcpkg's prebuilt dependencies, such as OpenImageIO and libpng, are not.)
+option(PSD_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
+if(PSD_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
 
 add_subdirectory(deps/PhotoshopAPI EXCLUDE_FROM_ALL)
 # Its headers count as system headers for our targets, so our warning flags don't flag its code.
@@ -69,17 +95,10 @@ if(NOT PSD_PHOTOSHOPAPI_VERSION)
   message(FATAL_ERROR "Couldn't read PhotoshopAPI_VERSION from deps/PhotoshopAPI/CMakeLists.txt")
 endif()
 
-# Sanitizers must be set before any of our targets are created
-option(PSD_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
-if(PSD_SANITIZE)
-  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-  add_link_options(-fsanitize=address,undefined)
-endif()
-
 # Rendering core: plain C++, no Node. psd_document.cc is the only file that includes PhotoshopAPI.
 add_library(psd_core STATIC
   src/psd_document.cc src/fit.cc src/composite.cc src/blend.cc src/image_io.cc src/pipeline.cc
-  src/warp.cc)
+  src/warp.cc src/errors.cc)
 target_include_directories(psd_core PUBLIC src)
 target_link_libraries(psd_core PUBLIC PhotoshopAPI)
 target_compile_definitions(psd_core PRIVATE PSD_PHOTOSHOPAPI_VERSION="${PSD_PHOTOSHOPAPI_VERSION}")

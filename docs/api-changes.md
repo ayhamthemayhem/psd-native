@@ -58,12 +58,18 @@ memory cap.
 **Why.** Print-resolution artwork is routinely larger than the template. In the collection these
 mockups were made for (990 JPEGs, mean 80 MP, largest 11,880 × 16,820 = 200 MP), 195 have a
 longest edge over the 10,000 px `maxEdge` default, which also applies to artwork. Raising `maxEdge`
-per call also lifts the template limit. The memory risk is the pixel count (200 MP is 3.2 GB as
-float RGBA), not the edge length.
+per call also lifts the template limit.
+
+Since step 6 the artwork is decoded in strips and resampled as it streams, so its memory no longer
+grows with its size (JPEG and PNG; WebP keeps one 8-bit copy, and EXIF-rotated artwork is still
+decoded whole): a 10,000 × 10,000 PNG used 3.3 GB
+before and 186 MB of process RSS now, a real 65 MP JPEG 2.3 GB before and 186 MB now (see
+`photoshopapi-notes.md`, "Artwork decoding"). What a large artwork costs now is decode time
+(about 4.5 ms per megapixel for JPEG on an M5 Pro), not memory.
 
 **Proposal.** Add `maxArtworkPixels` (default 250 MP) to the `opts` of `render`, and stop applying
-`maxEdge` / `maxBytes` to artwork. Together with decoding artwork straight to the size it's needed
-at (internal, step 6), this keeps a 200 MP artwork well under 1 GB.
+`maxEdge` / `maxBytes` to artwork, so print files go through without lifting the template limits.
+The pixel cap stays as a bound on decode time and on WebP's buffer.
 
 The large "canvas" templates in the same set (750–950 MB PSDs) exceed the 500 MB `maxBytes` default;
 that is what `opts.maxBytes` is for, so no change is proposed there.

@@ -1,0 +1,164 @@
+diff --git a/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h b/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
+index 8971ae6..27fb218 100644
+--- a/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
++++ b/PhotoshopAPI/src/Core/Compression/Decompress_RLE.h
+@@ -12,6 +12,7 @@
+ #include "Util/Profiling/Perf/Instrumentor.h"
+ #include "Util/FileUtil.h"
+ 
++#include <algorithm>
+ #include <vector>
+ #include <limits>
+ 
+@@ -19,9 +20,6 @@
+ #include <inttypes.h>
+ 
+ 
+-#ifdef __AVX2__
+-#include "Decompress_RLE_AVX2.h"
+-#endif
+ 
+ // If we compile with C++<20 we replace the stdlib implementation with the compatibility
+ // library
+@@ -40,94 +38,69 @@ namespace RLE_Impl
+     // a singular scanline at a time
+     // ---------------------------------------------------------------------------------------------------------------------
+     // ---------------------------------------------------------------------------------------------------------------------
++    // Bounds-checked PackBits decoder (patch 0007, see DecompressPackBitsChecked below).
++    inline void DecompressPackBitsChecked(std::span<const uint8_t> compressedData, std::span<uint8_t> decompressedData);
++
+     template<typename T>
+     std::vector<uint8_t> DecompressPackBits(std::span<const uint8_t> compressedData, const uint32_t width, const uint32_t height)
+     {
+         PSAPI_PROFILE_FUNCTION();
+         std::vector<uint8_t> decompressedData(sizeof(T) * static_cast<uint64_t>(width) * static_cast<uint64_t>(height), 0u);
++        DecompressPackBitsChecked(compressedData, decompressedData);
++        return decompressedData;
++    }
++
+ 
++    // This is the packbits algorithm described here: https://en.wikipedia.org/wiki/PackBits we iterate byte by byte and decompress
++    // a singular scanline at a time
++    // ---------------------------------------------------------------------------------------------------------------------
++    // ---------------------------------------------------------------------------------------------------------------------
++    // Damaged or crafted data must not read past the compressed bytes or write past the scanline
++    // (the unchecked loop did both: a heap overflow on fuzzed files). A run longer than the space
++    // left is cut at the scanline's end; data that ends early leaves the rest of the scanline as it
++    // was. Valid data decodes exactly as before. memset/memcpy are vectorised by the C library, so
++    // the hand-written AVX2 variant (unchecked as well) is no longer used.
++    inline void DecompressPackBitsChecked(std::span<const uint8_t> compressedData, std::span<uint8_t> decompressedData)
++    {
++        const uint64_t dataSize = compressedData.size();
++        const uint64_t outSize = decompressedData.size();
+         uint64_t i = 0;
+         uint64_t idx = 0;   // Index into decompressedData
+-        const auto dataSize = compressedData.size();
+ 
+-        while (i < dataSize) {
++        while (i < dataSize && idx < outSize) {
+             const uint8_t value = compressedData[i];
+ 
+             if (value == 128) [[unlikely]]
+             {
+                 // Do nothing, nop. Equivalent to 0 in int8_t
++                ++i;
+             }
+             else if (value > 128)
+             {
+-                // Repeat the next byte after this 257-n times
+-                const uint8_t repeat_val = compressedData[i + 1];
+-                for (int j = 0; j <= 256 - value; ++j)
+-                {
+-                    decompressedData[idx] = repeat_val;
+-                    ++idx;
+-                }
+-                ++i;
++                // Repeat the next byte 257-n times
++                if (i + 1 >= dataSize) break;
++                const uint64_t count = std::min<uint64_t>(257u - value, outSize - idx);
++                std::memset(decompressedData.data() + idx, compressedData[i + 1], count);
++                idx += count;
++                i += 2;
+             }
+             else
+             {
+-                // Header byte indicates the next n bytes are to be read as values
+-                for (int j = 0; j <= value; ++j)
+-                {
+-                    decompressedData[idx] = compressedData[i + j + 1];
+-                    ++idx;
+-                }
+-                i += value + 1;
++                // Header byte indicates the next n+1 bytes are to be read as values
++                const uint64_t want = static_cast<uint64_t>(value) + 1u;
++                const uint64_t count = std::min({ want, dataSize - (i + 1), outSize - idx });
++                std::memcpy(decompressedData.data() + idx, compressedData.data() + i + 1, count);
++                idx += count;
++                i += 1 + want;
+             }
+-            ++i;
+         }
+-
+-        return decompressedData;
+     }
+ 
+-
+-    // This is the packbits algorithm described here: https://en.wikipedia.org/wiki/PackBits we iterate byte by byte and decompress
+-    // a singular scanline at a time
+-    // ---------------------------------------------------------------------------------------------------------------------
+-    // ---------------------------------------------------------------------------------------------------------------------
+     template<typename T>
+     void DecompressPackBits(std::span<const uint8_t> compressedData, std::span<uint8_t> decompressedData)
+     {
+         PSAPI_PROFILE_FUNCTION();
+-
+-        uint64_t i = 0;
+-        uint64_t idx = 0;   // Index into decompressedData
+-        const auto dataSize = compressedData.size();
+-
+-        while (i < dataSize) {
+-            const uint8_t value = compressedData[i];
+-
+-            if (value == 128) [[unlikely]]
+-                {
+-                    // Do nothing, nop. Equivalent to 0 in int8_t
+-                }
+-            else if (value > 128)
+-            {
+-                // Repeat the next byte after this 257-n times
+-                const uint8_t repeat_val = compressedData[i + 1];
+-                for (int j = 0; j <= 256 - value; ++j)
+-                {
+-                    decompressedData[idx] = repeat_val;
+-                    ++idx;
+-                }
+-                ++i;
+-            }
+-            else
+-            {
+-                // Header byte indicates the next n bytes are to be read as values
+-                for (int j = 0; j <= value; ++j)
+-                {
+-                    decompressedData[idx] = compressedData[i + j + 1];
+-                    ++idx;
+-                }
+-                i += value + 1;
+-            }
+-            ++i;
+-        }
++        DecompressPackBitsChecked(compressedData, decompressedData);
+     }
+ 
+ }
+@@ -212,11 +185,7 @@ void DecompressRLE(ByteStream& stream, std::span<T> buffer, uint64_t offset, con
+         // Decompress using the PackBits algorithm
+         psapi_safe::for_each(std::execution::par, verticalIter.begin(), verticalIter.end(), [&](auto index)
+             {
+-#ifdef __AVX2__
+-                RLE_Impl::DecompressPackBitsAVX2<T>(compressedDataSpans[index], decompressedDataSpans[index]);
+-#else
+                 RLE_Impl::DecompressPackBits<T>(compressedDataSpans[index], decompressedDataSpans[index]);
+-#endif
+             });
+     }
+     // Convert decompressed data to native endianness in-place

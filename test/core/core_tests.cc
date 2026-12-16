@@ -3,12 +3,15 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <stdexcept>
 
 #include "blend.h"
 #include "composite.h"
+#include "errors.h"
 #include "fit.h"
 #include "parallel.h"
 #include "warp.h"
@@ -203,6 +206,48 @@ TEST_CASE("fit_artwork output is always the slot size") {
   CHECK(out.at(30, 0)[2] == doctest::Approx(1.0f));  // background blue
   CHECK(out.at(30, 0)[0] == doctest::Approx(0.0f));
   CHECK(out.at(30, 30)[0] == doctest::Approx(1.0f));  // artwork white
+}
+
+TEST_CASE("fit_artwork streams its source: rows in order, a few at a time, each read once") {
+  // A source that records how it is read, over an image tall enough for many strips and blocks.
+  struct Recorder final : RowSource {
+    const ImageF& img;
+    std::vector<std::pair<uint32_t, uint32_t>> reads;  // (first row, count)
+    explicit Recorder(const ImageF& i) : img(i) {}
+    uint32_t width() const override { return img.width; }
+    uint32_t height() const override { return img.height; }
+    void read_rows(uint32_t y, uint32_t count, float* out) override {
+      reads.emplace_back(y, count);
+      std::copy_n(img.at(0, y), size_t(count) * img.width * 4, out);
+    }
+  };
+  ImageF art(300, 2000);
+  for (uint32_t y = 0; y < art.height; ++y) {
+    for (uint32_t x = 0; x < art.width; ++x) {
+      float* p = art.at(x, y);
+      p[0] = float(x) / 299.0f;
+      p[1] = float(y) / 1999.0f;
+      p[2] = float((x * 7 + y * 13) % 29) / 28.0f;
+      p[3] = (x + y) % 5 == 0 ? 0.5f : 1.0f;
+    }
+  }
+  for (FitMode mode : {FitMode::cover, FitMode::contain, FitMode::stretch}) {
+    for (auto [w, h] : {std::pair<uint32_t, uint32_t>{120, 90}, {400, 3000}}) {  // shrink, enlarge
+      Recorder rec(art);
+      const ImageF streamed = fit_artwork(rec, mode, w, h, {0, 0, 0, 0});
+      const ImageF in_memory = fit_artwork(art, mode, w, h, {0, 0, 0, 0});
+      CHECK(streamed.px == in_memory.px);
+      uint32_t next = 0;
+      for (auto [y, count] : rec.reads) {
+        CHECK(y >= next);     // never goes back
+        CHECK(count <= 32);   // a strip at a time
+        next = y + count;
+      }
+      CHECK(next <= art.height);
+      // cover into a wide slot crops rows top and bottom: those are skipped, not read
+      if (mode == FitMode::cover && w == 120) CHECK(rec.reads.front().first > 0);
+    }
+  }
 }
 
 TEST_CASE("resize keeps flat colour and doesn't darken transparent edges") {
@@ -519,4 +564,41 @@ TEST_CASE("parallel_claim visits every index once and rethrows a worker's except
                                    }
                                  }),
                   std::runtime_error);
+}
+
+TEST_CASE("describe() classifies exceptions for JS: PsdError keeps its code, out of memory is too_large") {
+  auto capture = [](auto thrower) {
+    try {
+      thrower();
+    } catch (...) {
+      return describe(std::current_exception());
+    }
+    return describe(nullptr);
+  };
+
+  auto e = capture([] { throw PsdError(ErrorCode::smart_object_linked, "linked", "Group/@design"); });
+  CHECK(e.code == "smart_object_linked");
+  CHECK(e.message == "linked");
+  CHECK(e.layer_path == "Group/@design");
+
+  e = capture([] { throw std::bad_alloc(); });
+  CHECK(e.code == "too_large");
+  CHECK(e.layer_path.empty());
+
+  e = capture([] { throw std::length_error("vector"); });  // a std::exception that isn't bad_alloc
+  CHECK(e.code == "internal");
+  CHECK(e.message == "vector");
+
+  e = capture([] { throw std::runtime_error(""); });
+  CHECK(e.code == "internal");
+  CHECK(!e.message.empty());
+
+  e = capture([] { throw 42; });  // not a std::exception at all
+  CHECK(e.code == "internal");
+
+  CHECK(describe(nullptr).code == "internal");
+
+  // Every code has its JS spelling.
+  for (int c = 0; c <= int(ErrorCode::internal); ++c) CHECK(std::string(to_string(ErrorCode(c))).size() > 0);
+  CHECK(std::string(to_string(ErrorCode::too_large)) == "too_large");
 }

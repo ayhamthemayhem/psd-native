@@ -14,6 +14,8 @@
 #include "Core/TaggedBlocks/Lr32TaggedBlock.h"
 #include "Core/Struct/DescriptorStructure.h"
 
+#include <blosc2.h>  // c-blosc2, from the submodule (see init_libraries)
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +27,7 @@
 #include <new>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "errors.h"
 #include "color.h"
@@ -58,12 +61,26 @@ const char* color_mode_name(uint16_t mode) {
   }
 }
 
-void quiet_library_logs() {
-  // PhotoshopAPI logs to stdout at Debug level by default. Quiet mode stops all printing; errors still throw.
+// One-time library setup, before PhotoshopAPI first runs. Concurrent callers wait for it.
+void init_libraries() {
   static std::once_flag once;
   std::call_once(once, [] {
+    // PhotoshopAPI logs to stdout at Debug level by default. Quiet mode stops all printing; errors
+    // still throw (patches/photoshopapi-0001-quiet-logger.patch).
     PSAPI_SET_SEVERITY_ERROR;
-    NAMESPACE_PSAPI::Logger::getInstance().setQuiet(true);  // patches/photoshopapi-quiet-logger.patch
+    NAMESPACE_PSAPI::Logger::getInstance().setQuiet(true);
+    // c-blosc2 (PhotoshopAPI keeps channels compressed with it) sets up global state lazily, with
+    // no synchronisation, and PhotoshopAPI's first compressions run on many threads at once:
+    // - blosc2_init() resets and refills the codec and filter tables;
+    // - shuffle.c picks its SIMD routines on first use: a plain flag store that another core can
+    //   see before the function pointers it guards, so a thread calls a null pointer (seen under
+    //   ASan: about 1 in 1,000 first renders with 8 processes at once).
+    // Do both here, once, on one thread: init, then one small shuffled compression.
+    blosc2_init();
+    std::vector<float> probe(1024, 1.0f);
+    std::vector<uint8_t> packed(probe.size() * sizeof(float) + BLOSC2_MAX_OVERHEAD);
+    blosc2_compress(1, BLOSC_SHUFFLE, int32_t(sizeof(float)), probe.data(), int32_t(probe.size() * sizeof(float)),
+                    packed.data(), int32_t(packed.size()));
   });
 }
 
@@ -472,7 +489,7 @@ class Document final : public PsdDocument {
   bool linear() const override { return header_.depth == 32; }
   const std::vector<Slot>& slots() const override { return slots_; }
 
-  void replace(const std::string& name, const ImageF& artwork, FitMode fit,
+  void replace(const std::string& name, RowSource& artwork, FitMode fit,
                const std::array<float, 4>& background) override {
     std::vector<std::shared_ptr<psapi::SmartObjectLayer<T>>> targets;
     std::unordered_set<std::string> hashes;
@@ -873,7 +890,7 @@ HeaderInfo read_header(const std::string& path, const Limits& limits) {
 
 std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Limits& limits,
                                                const std::string& slot_layer) {
-  quiet_library_logs();
+  init_libraries();
   const HeaderInfo h = read_header(path, limits);
   try {
     switch (h.depth) {

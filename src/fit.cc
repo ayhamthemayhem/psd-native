@@ -85,77 +85,119 @@ Axis make_axis(uint32_t in, uint32_t out, double scale, double offset, ResizeFil
 
 // The resampler behind resize() and fit_artwork(): `src` scaled by (sx, sy) and moved to (ox, oy)
 // on a width x height image; outside the art is transparent, the art's edges antialiased.
-ImageF resample(const ImageF& src, uint32_t width, uint32_t height, double sx, double sy, double ox,
+//
+// Streams: source rows are read in order, premultiplied and resampled horizontally as they come,
+// and only the rows the vertical filter still needs are kept. Memory follows the output size, not
+// the source's, so a 200 MP artwork fitted into a slot never sits in memory as floats.
+ImageF resample(RowSource& src, uint32_t width, uint32_t height, double sx, double sy, double ox,
                 double oy, ResizeFilter filter) {
-  if (src.width == 0 || src.height == 0 || width == 0 || height == 0) return ImageF(width, height);
-
-  // Premultiply so transparent pixels don't bleed their (meaningless) colour into edges.
-  std::vector<float> pm(src.px.size());
-  for (size_t i = 0; i < src.px.size(); i += 4) {
-    const float a = src.px[i + 3];
-    pm[i] = src.px[i] * a;
-    pm[i + 1] = src.px[i + 1] * a;
-    pm[i + 2] = src.px[i + 2] * a;
-    pm[i + 3] = a;
-  }
-
-  // Horizontal pass: src.height rows of `width` pixels.
-  const Axis ah = make_axis(src.width, width, sx, ox, filter);
-  std::vector<float> tmp(size_t(width) * src.height * 4);
-  parallel_rows(src.height, width * 16, [&](size_t y0, size_t y1) {
-    for (size_t y = y0; y < y1; ++y) {
-      const float* row = pm.data() + y * src.width * 4;
-      float* out = tmp.data() + y * width * 4;
-      for (uint32_t x = 0; x < width; ++x) {
-        const Contrib& c = ah.c[x];
-        float r = 0, g = 0, b = 0, a = 0;
-        const float* s = row + size_t(c.first) * 4;
-        for (size_t k = 0; k < c.w.size(); ++k, s += 4) {
-          const float w = c.w[k];
-          r += s[0] * w;
-          g += s[1] * w;
-          b += s[2] * w;
-          a += s[3] * w;
-        }
-        out[x * 4] = r;
-        out[x * 4 + 1] = g;
-        out[x * 4 + 2] = b;
-        out[x * 4 + 3] = a;
-      }
-    }
-  });
-
-  // Vertical pass, then un-premultiply. Lanczos rings, so clamp. Coverage scales alpha only.
-  const Axis av = make_axis(src.height, height, sy, oy, filter);
+  const uint32_t sw = src.width(), sh = src.height();
+  if (sw == 0 || sh == 0 || width == 0 || height == 0) return ImageF(width, height);
+  const Axis ah = make_axis(sw, width, sx, ox, filter);
+  const Axis av = make_axis(sh, height, sy, oy, filter);
   ImageF dst(width, height);
-  parallel_rows(height, width * 16, [&](size_t y0, size_t y1) {
-    for (size_t y = y0; y < y1; ++y) {
+
+  // Window: source rows [win_first, next_src), resampled horizontally (premultiplied), `width` px each.
+  std::vector<float> win;
+  uint32_t win_first = 0, next_src = 0;
+  const size_t out_row = size_t(width) * 4;
+  constexpr uint32_t kReadRows = 32;   // source rows decoded per read
+  constexpr uint32_t kBlockRows = 64;  // output rows finished per step
+  std::vector<float> raw;
+
+  for (uint32_t y0 = 0; y0 < height; y0 += kBlockRows) {
+    const uint32_t y1 = std::min(height, y0 + kBlockRows);
+    uint32_t lo = sh, hi = 0;  // source rows [lo, hi) this block needs
+    for (uint32_t y = y0; y < y1; ++y) {
       const Contrib& c = av.c[y];
       if (c.w.empty()) continue;
-      float* out = dst.px.data() + y * width * 4;
-      for (uint32_t x = 0; x < width; ++x) {
-        if (ah.c[x].w.empty()) continue;
-        float r = 0, g = 0, b = 0, a = 0;
-        for (size_t k = 0; k < c.w.size(); ++k) {
-          const float* s = tmp.data() + ((c.first + k) * width + x) * 4;
-          const float w = c.w[k];
-          r += s[0] * w;
-          g += s[1] * w;
-          b += s[2] * w;
-          a += s[3] * w;
-        }
-        // Divide by the unclamped alpha: colour and alpha ring together, so the ratio stays right
-        // even where alpha overshoots past 1.
-        float* o = out + size_t(x) * 4;
-        if (a > 1e-4f) {
-          o[0] = std::clamp(r / a, 0.0f, 1.0f);
-          o[1] = std::clamp(g / a, 0.0f, 1.0f);
-          o[2] = std::clamp(b / a, 0.0f, 1.0f);
-        }
-        o[3] = std::clamp(a, 0.0f, 1.0f) * ah.cover[x] * av.cover[y];
-      }
+      lo = std::min(lo, c.first);
+      hi = std::max(hi, c.first + uint32_t(c.w.size()));
     }
-  });
+    if (lo >= hi) continue;  // no output row of this block is covered
+
+    // Drop rows no later block needs (each block starts at or after the previous one's first row).
+    if (lo < win_first) {  // can't happen with monotonic weights; restart the source to be safe
+      win.clear();
+      win_first = next_src = lo;
+    } else if (lo >= next_src) {
+      win.clear();
+      win_first = next_src = lo;  // skip rows nothing needs (cover crops them)
+    } else if (lo > win_first) {
+      win.erase(win.begin(), win.begin() + std::ptrdiff_t(size_t(lo - win_first) * out_row));
+      win_first = lo;
+    }
+
+    // Read and resample horizontally up to `hi`.
+    while (next_src < hi) {
+      const uint32_t n = std::min(kReadRows, hi - next_src);
+      raw.resize(size_t(n) * sw * 4);
+      src.read_rows(next_src, n, raw.data());
+      // Premultiply so transparent pixels don't bleed their (meaningless) colour into edges.
+      for (size_t i = 0; i < raw.size(); i += 4) {
+        const float a = raw[i + 3];
+        raw[i] *= a;
+        raw[i + 1] *= a;
+        raw[i + 2] *= a;
+      }
+      const size_t base = win.size();
+      win.resize(base + size_t(n) * out_row);
+      parallel_rows(n, width * 16, [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+          const float* row = raw.data() + r * sw * 4;
+          float* out = win.data() + base + r * out_row;
+          for (uint32_t x = 0; x < width; ++x) {
+            const Contrib& c = ah.c[x];
+            float rr = 0, g = 0, b = 0, a = 0;
+            const float* s = row + size_t(c.first) * 4;
+            for (size_t k = 0; k < c.w.size(); ++k, s += 4) {
+              const float w = c.w[k];
+              rr += s[0] * w;
+              g += s[1] * w;
+              b += s[2] * w;
+              a += s[3] * w;
+            }
+            out[x * 4] = rr;
+            out[x * 4 + 1] = g;
+            out[x * 4 + 2] = b;
+            out[x * 4 + 3] = a;
+          }
+        }
+      });
+      next_src += n;
+    }
+
+    // Vertical pass for this block, then un-premultiply. Lanczos rings, so clamp. Coverage scales
+    // alpha only.
+    parallel_rows(y1 - y0, width * 16, [&](size_t b0, size_t b1) {
+      for (size_t y = y0 + b0; y < y0 + b1; ++y) {
+        const Contrib& c = av.c[y];
+        if (c.w.empty()) continue;
+        float* out = dst.px.data() + y * out_row;
+        for (uint32_t x = 0; x < width; ++x) {
+          if (ah.c[x].w.empty()) continue;
+          float r = 0, g = 0, b = 0, a = 0;
+          for (size_t k = 0; k < c.w.size(); ++k) {
+            const float* s = win.data() + (size_t(c.first + k - win_first) * width + x) * 4;
+            const float w = c.w[k];
+            r += s[0] * w;
+            g += s[1] * w;
+            b += s[2] * w;
+            a += s[3] * w;
+          }
+          // Divide by the unclamped alpha: colour and alpha ring together, so the ratio stays
+          // right even where alpha overshoots past 1.
+          float* o = out + size_t(x) * 4;
+          if (a > 1e-4f) {
+            o[0] = std::clamp(r / a, 0.0f, 1.0f);
+            o[1] = std::clamp(g / a, 0.0f, 1.0f);
+            o[2] = std::clamp(b / a, 0.0f, 1.0f);
+          }
+          o[3] = std::clamp(a, 0.0f, 1.0f) * ah.cover[x] * av.cover[y];
+        }
+      }
+    });
+  }
   return dst;
 }
 
@@ -190,11 +232,22 @@ Placement fit_placement(FitMode mode, uint32_t art_w, uint32_t art_h, uint32_t s
 ImageF resize(const ImageF& src, uint32_t width, uint32_t height, ResizeFilter filter) {
   if (src.width == width && src.height == height) return src;
   if (src.width == 0 || src.height == 0) return ImageF(width, height);
-  return resample(src, width, height, double(width) / src.width, double(height) / src.height, 0.0, 0.0,
+  ImageRows rows(src);
+  return resample(rows, width, height, double(width) / src.width, double(height) / src.height, 0.0, 0.0,
                   filter);
 }
 
+void ImageRows::read_rows(uint32_t y, uint32_t count, float* out) {
+  std::copy_n(img_->px.data() + size_t(y) * img_->width * 4, size_t(count) * img_->width * 4, out);
+}
+
 ImageF fit_artwork(const ImageF& art, FitMode mode, uint32_t slot_w, uint32_t slot_h,
+                   const std::array<float, 4>& background) {
+  ImageRows rows(art);
+  return fit_artwork(rows, mode, slot_w, slot_h, background);
+}
+
+ImageF fit_artwork(RowSource& art, FitMode mode, uint32_t slot_w, uint32_t slot_h,
                    const std::array<float, 4>& background) {
   ImageF out(slot_w, slot_h);
   for (size_t i = 0; i < out.px.size(); i += 4) {
@@ -203,10 +256,10 @@ ImageF fit_artwork(const ImageF& art, FitMode mode, uint32_t slot_w, uint32_t sl
     out.px[i + 2] = background[2];
     out.px[i + 3] = background[3];
   }
-  const Placement p = fit_placement(mode, art.width, art.height, slot_w, slot_h);
+  const uint32_t aw = art.width(), ah = art.height();
+  const Placement p = fit_placement(mode, aw, ah, slot_w, slot_h);
   if (p.width <= 0 || p.height <= 0) return out;
-  const ImageF placed = resample(art, slot_w, slot_h, p.width / art.width, p.height / art.height, p.x, p.y,
-                                 ResizeFilter::lanczos3);
+  const ImageF placed = resample(art, slot_w, slot_h, p.width / aw, p.height / ah, p.x, p.y, ResizeFilter::lanczos3);
   for (size_t i = 0; i < out.px.size(); i += 4) {
     const float* s = placed.px.data() + i;
     float* d = out.px.data() + i;

@@ -52,6 +52,8 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | Request | `lib/index.ts` validates the request and hands the binary a normalised copy: slots as an array of `{ name, artworkPath, fit, background? }` (fit defaulted to `cover`), `hideLayers` as an array. `render_request_from_js()` (`convert.cc`) reads it into a `RenderRequest` on the main thread, so the pool thread never touches JS values. |
 | Pixels | `Napi::Buffer::New` over the core's `std::vector<uint8_t>`: the vector moves onto the heap and the finalizer deletes it, so the RGBA is never copied. `data.buffer.byteLength === data.length` and `byteOffset === 0` (not a pool slice). The size is reported with `AdjustExternalMemory` (+ on creation, − in the finalizer), so V8 sees the memory and collects sooner under load. External buffers need a V8 without the memory sandbox: true of Node 24; Electron would need `Buffer::NewOrCopy` (a copy). |
 | Order of checks | Template header limits → template parsed → `no_design_slot` → every requested slot exists (`slot_not_found`) → artwork read, one slot at a time (`file_not_found` / `too_large` / `artwork_invalid`). So a wrong slot name fails before any artwork is decoded. |
+| Artwork decoding (step 6) | Streamed: `open_artwork()` checks the file, size, format and dimensions, then `fit_artwork()` reads rows top to bottom (`RowSource`), resamples each strip horizontally and keeps only the rows the vertical filter still needs. Memory follows the slot, not the artwork. Peak RSS of one poster render (1000x1400 slot), before → after: 1500x2000 PNG 262 → 186 MB; 5000x5000 JPEG 980 → 188 MB; 10000x10000 PNG 3.3 GB → 186 MB; a real 65 MP JPEG 2.3 GB → 186 MB. Also faster (that JPEG: replace 403 → 293 ms). Output is byte-identical (72 renders compared, 14 of them with the owner's real artwork). OIIO 3.0 decodes JPEG and PNG row by row; WebP is decoded whole into its own 8-bit buffer (an 8000x8000 WebP peaks at 360 MB, still a ninth of float RGBA). Artwork with an EXIF rotation or mirror is still decoded whole, as floats (its rows aren't the file's rows). |
+| Artwork OIIO refuses | OpenImageIO rejects a header whose pixels would exceed `limits:imagesize_MB` (min(32 GB, physical memory)) before our edge check sees the size; that is `too_large` too ("exceeds the … limit" in its message). OIIO's own cap stays on: it still guards artwork when callers raise `maxEdge`. libpng refuses widths over 1,000,000 outright (`artwork_invalid`). |
 | `hideLayers` | Full layer paths (`Group/Layer`), matched exactly; hiding a group hides everything in it. Paths that match nothing are ignored, not an error. |
 | Layer names over 31 characters | The legacy layer-record name keeps only 31 characters; PhotoshopAPI reads the full Unicode name (`luni`), so long `@design:<name>` slot names work. |
 | stderr noise | OpenImageIO's PNG reader uses libpng's default error handler, so a corrupt PNG prints one `libpng error: …` line to stderr before the render rejects with `artwork_invalid`. Nothing else prints (PhotoshopAPI's logger is quiet, patch 0001). |
@@ -67,7 +69,51 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
   runs serially (to confirm in step 7).
 - Channels are stored compressed in memory with blosc2 (`compressed-image`), which has its own
   `nthreads` setting per channel.
+- **c-blosc2 sets up global state lazily, with no synchronisation**, and PhotoshopAPI's first
+  channel compressions run on many threads at once. Two places: `blosc2_init()` (called from its
+  entry points as `if (!g_initlib) blosc2_init();`) resets and refills the codec and filter tables;
+  and `shuffle.c` picks its SIMD routines on first use (`init_shuffle_implementation`: a plain
+  `implementation_initialized = 1` after filling a struct of function pointers, which another core
+  can see in the wrong order; its comment assumes concurrent init is harmless). The second one
+  crashed: a call to address 0 from `blosc_c` (blosc2.c:1118, `shuffle()` tail-calling a null
+  `host_implementation.shuffle`), on blosc worker threads, during the first render of a process.
+  Under ASan with 8 processes at once: 1 in 1,000, then 3 in 2,500 renders of unmodified files.
+  Fix: `init_libraries()` (`psd_document.cc`), under `std::call_once` before PhotoshopAPI first
+  runs, calls `blosc2_init()` and does one small shuffled compression on that one thread. After it:
+  0 in 2,500, plus the fuzz reruns below. (Calling only `blosc2_init()` didn't help: still 3 in 2,500.)
 - So total threads ≈ libuv workers × the GCD pool. Keep render concurrency low (README).
+
+## Sanitizers (step 6)
+
+`tools/sanitize.sh` builds with `-DPSD_SANITIZE=ON` (ASan + UBSan, `-g`) and runs the core tests,
+the PhotoshopAPI corpus through `psd_cli` (as-is and `--self-replace`), and the whole Node test
+suite against an instrumented addon (`@YOURSHOP/PSD_NATIVE_PREBUILD` points `node-gyp-build` at
+`build-asan-node/`).
+
+- Preloading Clang's ASan runtime into Node takes two workarounds. Node's official macOS binary is
+  signed with the hardened runtime, which ignores `DYLD_INSERT_LIBRARIES`, so the script runs an
+  ad hoc re-signed copy (`build-asan-node/node`). And dyld removes `DYLD_INSERT_LIBRARIES` from a
+  process's environment once it has used it, so `node --test`'s child processes would start
+  without it ("Interceptors are not working ... loaded too late"); `tools/test-asan.mjs` puts it
+  back and starts the suite through `node:test`'s `run()`.
+
+- The flags are set before `add_subdirectory(deps/PhotoshopAPI)`, so PhotoshopAPI and what it builds
+  from source (c-blosc2, compressed-image) are instrumented. Until step 6 they were set after it and
+  only our code was. vcpkg's prebuilt libraries (OpenImageIO, libpng, libjpeg, libwebp) and Node are not.
+- `detect_container_overflow=0`: inlined `std::vector` code shared between instrumented and plain
+  C++ (here OpenImageIO's plugin table) gives false container-overflow reports; ASan's own hint for
+  mixed builds. Every other check stays on, with `halt_on_error=1` for both sanitizers.
+- LeakSanitizer isn't available on macOS; leaks are covered by the 200-render RSS test instead.
+  Under ASan that test still runs but doesn't check RSS (freed memory sits in ASan's quarantine).
+
+Extra runs in step 6, through the ASan `psd_cli` (`render --self-replace`), 11 templates (corpus and
+generated, PSD and PSB, 8/16/32-bit, linked, adjustment layers):
+
+| Run | Result |
+| --- | --- |
+| Truncated at 70 points each (770 files) | All rendered (cut in the merged-image section) or failed with a clean error; no reports, no hangs. Rerun after both fixes below: 94 rendered, 671 `internal`, 5 `smart_object_linked`; no reports |
+| 1–8 random bytes changed, 660 + 2,750 files (two seeds) | First run found a heap overflow in PackBits decoding (2 files), fixed by patch 0007, and the c-blosc2 init race (3 files), fixed in `init_libraries()`. Rerun of both seeds after the fixes: 3,002 rendered, 146 `internal`, 253 `smart_object_linked` (a damaged link record), 8 `no_design_slot`, 1 `too_large`; no reports, no signals, no hangs |
+| The same unmodified files, 8 at once | Before the blosc2 fix: 1 crash in 1,000, then 3 in 2,500. After it: 0 in 2,500 |
 
 ## Logging
 

@@ -1,6 +1,6 @@
 # Patches to deps/PhotoshopAPI
 
-CMake applies every `photoshopapi-*.patch` here, in file-name order, to the submodule at configure time (and skips any that are already applied). The submodule is set to `ignore = dirty` so the patched working tree doesn't show as a change.
+CMake applies every `photoshopapi-*.patch` here, in file-name order, to the submodule at configure time. Patches already in are skipped: the submodule counts as having patches 1..m applied, where m is the last patch that reverses cleanly (a per-patch check doesn't work, because a later patch can change lines an earlier one added, as 0007 does to 0002's). The submodule is set to `ignore = dirty` so the patched working tree doesn't show as a change.
 
 | Patch | Why |
 |---|---|
@@ -10,6 +10,7 @@ CMake applies every `photoshopapi-*.patch` here, in file-name order, to the subm
 | `photoshopapi-0004-artboard-group.patch` | Artboards were parsed as a plain `Layer`, not as a group, so everything after an artboard in the layer list was lost from the tree. Makes `GroupLayer` non-`final` and adds `ArtboardLayer : GroupLayer` (constructors inherited), so artboards keep their children and `dynamic_pointer_cast<GroupLayer>` matches them. |
 | `photoshopapi-0005-tsly-key.patch` | Maps the `tsly` tagged block ("Transparency Shapes Layer") to a new `TaggedBlockKey::lrTransparencyShapesLayer`, so its value can be read. With the option off, a clipping base's clip shape is its mask alone, not its pixels' alpha. |
 | `photoshopapi-0006-truncated-files.patch` | Truncated or damaged files must fail, not hang or abort. (1) `AdditionalLayerInfo::read` caught every exception from a tagged block as "unknown block, skip it" and looped again; when the read failed without moving forward (a file cut inside a tagged block) it looped forever. It now throws when the position didn't advance. (2) `PascalString::read` / `readString` were `noexcept` but read from the file, so reading past the end called `std::terminate`. Checked by cutting 7 corpus files at every 1% (and 1–1000 bytes before the end): 749 cuts, `inspect` and `render` each end in a result or an `internal` error, none hang or abort (before: a hang at 90% of a smart object file, 3 aborts). |
+| `photoshopapi-0007-rle-bounds.patch` | The PackBits (RLE) decoder trusted its input: a damaged or crafted layer channel read past the compressed bytes and wrote past the scanline (a heap overflow, found by fuzzing under ASan: 2 of 660 mutated files). Now one bounds-checked decoder (`DecompressPackBitsChecked`, `memset`/`memcpy` per run): a run longer than the space left is cut at the scanline's end, data that ends early leaves the rest as it was. Valid data decodes exactly as before (renders byte-identical). The hand-written AVX2 decoder, used on x86-64 builds and unchecked too, is no longer called. |
 
 Each patch is a diff on top of all the patches before it. To refresh patch N after a submodule bump:
 

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "core_types.h"
@@ -10,8 +11,13 @@
 
 namespace psdnative {
 
-// Decode artwork (PNG, JPEG or WebP) into straight RGBA floats, sRGB-encoded, with EXIF
-// orientation applied. Throws PsdError: file_not_found, too_large (limits), artwork_invalid.
+// Open artwork (PNG, JPEG or WebP) for fitting: checks the file, its size, format and dimensions
+// against `limits` before decoding anything, then decodes rows as fit_artwork() asks for them.
+// Rows are straight RGBA floats, sRGB-encoded, EXIF orientation applied. Throws PsdError:
+// file_not_found, too_large (limits), artwork_invalid (also later, from read_rows()).
+std::unique_ptr<RowSource> open_artwork(const std::string& path, const Limits& limits);
+
+// The same, decoded whole into memory (tools and tests).
 ImageF read_artwork(const std::string& path, const Limits& limits);
 
 // Write straight-alpha 8-bit RGBA as PNG (psd_cli output).

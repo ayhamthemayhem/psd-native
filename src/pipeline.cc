@@ -52,10 +52,10 @@ RenderResult render(const RenderRequest& req) {
 
   t0 = Clock::now();
   for (const auto& [name, input] : req.slots) {
-    const ImageF art = read_artwork(input.artwork_path, req.limits);
+    const auto art = open_artwork(input.artwork_path, req.limits);
     const std::array<float, 4> bg{input.background[0] / 255.0f, input.background[1] / 255.0f,
                                   input.background[2] / 255.0f, input.background[3] / 255.0f};
-    doc->replace(name, art, input.fit, bg);
+    doc->replace(name, *art, input.fit, bg);
   }
   if (req.self_replace) doc->rerender_smart_objects();
   out.replace_ms = ms_since(t0);

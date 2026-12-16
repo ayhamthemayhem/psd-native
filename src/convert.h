@@ -3,24 +3,13 @@
 
 #include <napi.h>
 
-#include <exception>
 #include <string>
 #include <vector>
 
 #include "core_types.h"
+#include "errors.h"
 
 namespace psdnative {
-
-// A failure as the JS side sees it: Error.message, .code (PsdErrorCode) and .layerPath.
-struct ErrorInfo {
-  std::string code;
-  std::string message;
-  std::string layer_path;
-};
-
-// Classify an exception captured on a worker thread: PsdError keeps its code, std::bad_alloc is
-// too_large (the spec's out-of-memory rule), anything else is internal.
-ErrorInfo describe(std::exception_ptr error);
 
 // A JS Error with `code` and, when there is one, `layerPath`.
 Napi::Error to_js_error(Napi::Env env, const ErrorInfo& error);

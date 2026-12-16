@@ -50,8 +50,9 @@ class PsdDocument {
   // Replace every smart object in slot `name` with `artwork` fitted to that smart object's original
   // size, keeping its transform and warp. Other smart objects that share the slot's content
   // (Photoshop "instances", e.g. a reflection) are replaced too, as Photoshop does. The warp is
-  // rendered here, so the cost lands in replaceMs. Throws PsdError(slot_not_found).
-  virtual void replace(const std::string& name, const ImageF& artwork, FitMode fit,
+  // rendered here, so the cost lands in replaceMs. `artwork` is read once per distinct smart object
+  // size. Throws PsdError(slot_not_found), and artwork_invalid if the artwork fails to decode.
+  virtual void replace(const std::string& name, RowSource& artwork, FitMode fit,
                        const std::array<float, 4>& background) = 0;
 
   // Golden tests: render every smart object not yet replaced from its own embedded content, the

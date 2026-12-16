@@ -61,7 +61,7 @@ stand-in fixtures (a pass, a wrong-artwork failure, an expected-error case).
 3. Provide the spec's fixtures (templates, `art-*.png`, `*.expected.png`) and adjust the
    artwork/fit per case in `fixtures.json`; then run `npm test`.
 
-## Steps 4 and 5: spec fixtures still missing (not blocking)
+## Steps 4 to 6: spec fixtures still missing (not blocking)
 
 The unit tests build stand-ins at test time (`test/helpers/fixtures.ts`): Photoshop-made files
 from the PhotoshopAPI submodule's corpus, some with layers renamed to `@design` names (same-length
@@ -69,6 +69,10 @@ byte edits), plus small ag-psd files for cases the corpus lacks (two slots with 
 `@hide` layer, a hidden layer, adjustment layer, dissolve, linked smart object, flattened
 document) and artwork made with sharp. Every `inspect()` and `render()` warning and error code is
 covered this way. When the spec fixtures land, add them to the same tests.
+
+Step 6's load and memory tests (20 parallel renders, 200 sequential renders) name `flat-poster.psd`;
+they use a generated stand-in of poster size instead (1200x1600, one 1000x1400 slot, a multiply
+shading layer and a frame: about 100 ms per render). Swap in the real file when it lands.
 
 **Step 5's done check ("every golden test passes on macOS")** runs on what exists:
 

@@ -2,6 +2,7 @@
 // `code` and `layerPath` properties; lib/index.ts turns that into a PsdError.
 #pragma once
 
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -47,5 +48,16 @@ class PsdError : public std::runtime_error {
   ErrorCode code_;
   std::string layer_path_;
 };
+
+// A failure as the JS side sees it: Error.message, .code (PsdErrorCode) and .layerPath.
+struct ErrorInfo {
+  std::string code;
+  std::string message;
+  std::string layer_path;
+};
+
+// Classify an exception captured on a worker thread: PsdError keeps its code, std::bad_alloc is
+// too_large (the spec's out-of-memory rule), anything else is internal. Never throws.
+ErrorInfo describe(std::exception_ptr error) noexcept;
 
 }  // namespace psdnative

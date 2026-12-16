@@ -110,6 +110,14 @@ export interface Fixtures {
    * Never drawn: "@hide guides" (black, rows 90-99) and "Hidden" (red, rows 0-9, visibility off).
    */
   twoSlots: string
+  /**
+   * Stand-in for the spec's flat-poster.psd (ag-psd), 1200x1600: white background, "@design" slot
+   * 1000x1400 at (100, 100) showing mid grey, a multiply "Shading" layer over it at 60% opacity and
+   * a dark "Frame" border. With artPoster in the slot it is the load and memory tests' render.
+   */
+  poster: string
+  /** 1500x2000 PNG, a smooth gradient: the poster's artwork (cover crops it a little). */
+  artPoster: string
   /** layer_effects_ignored x2 (Photoshop-made). */
   effects: string
   /** text_layer_rasterized x2 (Photoshop-made). */
@@ -231,6 +239,40 @@ async function build(): Promise<Fixtures> {
     }),
   )
 
+  const posterId = '33333333-3333-11ec-b4f1-c15674f50bc4'
+  const shading = image(1000, 1400, (x, y) => {
+    const v = 255 - Math.round(60 * (x / 1000) * (y / 1400))
+    return [v, v, v, 255]
+  })
+  const shadingRaw: Buffer = await shading.raw().toBuffer()
+  const frame = solid(1200, 1600, [40, 40, 40, 255])
+  for (let y = 60; y < 1540; y++) frame.data.fill(0, (y * 1200 + 60) * 4, (y * 1200 + 1140) * 4) // transparent inside
+  const poster = file(
+    'poster.psd',
+    writePsdBuffer({
+      width: 1200,
+      height: 1600,
+      imageData: solid(1200, 1600, [255, 255, 255, 255]),
+      children: [
+        { name: 'Background', left: 0, top: 0, imageData: solid(1200, 1600, [255, 255, 255, 255]) },
+        {
+          name: '@design',
+          left: 100,
+          top: 100,
+          imageData: solid(1000, 1400, [128, 128, 128, 255]),
+          placedLayer: { id: posterId, placed: posterId, type: 'raster', transform: [100, 100, 1100, 100, 1100, 1500, 100, 1500], width: 1000, height: 1400 },
+        },
+        { name: 'Shading', blendMode: 'multiply', opacity: 0.6, left: 100, top: 100, imageData: { width: 1000, height: 1400, data: new Uint8ClampedArray(shadingRaw) } },
+        { name: 'Frame', left: 0, top: 0, imageData: frame },
+      ],
+      linkedFiles: [{ id: posterId, name: 'poster.png', type: 'png ', data: await pngOf(1000, 1400, [128, 128, 128, 255]) }],
+    }),
+  )
+  const artPoster = file(
+    'art-poster.png',
+    await image(1500, 2000, (x, y) => [Math.round((255 * x) / 1499), Math.round((255 * y) / 1999), 160, 255]).png().toBuffer(),
+  )
+
   const id = '20953ddb-9391-11ec-b4f1-c15674f50bc4'
   const linked = file(
     'linked.psd',
@@ -253,6 +295,8 @@ async function build(): Promise<Fixtures> {
     displayColor,
     displayColorPsb,
     twoSlots,
+    poster,
+    artPoster,
     effects: corpus('SmartObjects/smart_object_file_no_warp.psd'),
     text: corpus('TextLayers/TextLayers_Basic.psd'),
     adjustDissolve: file(
