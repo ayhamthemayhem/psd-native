@@ -5,10 +5,10 @@
 // It loads the native addon, so only the queue worker should import it (see adonis-job.ts).
 import sharp from 'sharp'
 
-import { render } from '@yourshop/psd-native'
-import type { FitMode, SlotInput, TemplateWarning } from '@yourshop/psd-native'
+import { render } from '@auxiox/psd-native'
+import type { FitMode, SlotInput, TemplateWarning } from '@auxiox/psd-native'
 
-export { PsdError } from '@yourshop/psd-native'
+export { PsdError } from '@auxiox/psd-native'
 
 export interface MockupInput {
   /** Local path of the template (PSD or PSB). */

@@ -121,7 +121,7 @@ also publishes.
 | Package contents | `tools/check-pack.mjs`: `dist/`, `prebuilds/darwin-arm64/psd_native.node`, `prebuilds/linux-x64/psd_native.node`, plus npm's own `package.json` and `README.md`. 10 files, 20.9 MB packed, 58.6 MB unpacked. |
 | Binaries not stripped | Neither has debug info. Their symbol tables (≈ 5.5 MB each) would save about 1 MB per platform compressed, and keep function names in crash stack traces, which matter for the crash caveat. Kept. |
 | **Memory test on macOS: footprint, not RSS** | GitHub's `macos-15` runner failed the 200-render test twice (RSS +270, +353 MB; +50 MB on macOS 26 here, which couldn't reproduce it even with `MallocXzoneEnabled=0` / `MallocNanoZone=0`). `vmmap -summary` at the end: the main malloc zone (`MallocHelperZone`) held 427 MB resident but only 28 MB dirty and 38 MB allocated. Not a leak: the allocator had handed the pages back as reusable, and macOS counts them as resident until it needs them. `malloc_zone_pressure_relief()` after each render changed nothing (tried, removed). So on macOS the test measures the physical footprint (`vmmap`'s "Physical footprint", what Activity Monitor shows), sampled every 20 renders; Linux keeps RSS, as the spec says. The test also reports RSS after a full GC and, on macOS when over the limit, the malloc zone table. |
-| Publishing | `npm publish` on tags whose name matches `v` + `package.json`'s version. Registry: GitHub Packages with the job's token, or the repository variable `NPM_REGISTRY_URL` with the secret `NPM_TOKEN`. GitHub Packages only accepts a scope equal to the repository owner, so `@yourshop` must be renamed before the first publish there. Not run yet (no tag). |
+| Publishing | Superseded: see "Publishing on npmjs.com" below. (Step 8 targeted GitHub Packages, which only accepts a scope equal to the repository owner.) |
 
 ## Integration helpers (step 9)
 
@@ -138,8 +138,22 @@ also publishes.
 | Addon only in the worker | Dispatching (`RenderMockup.dispatch(...)`) imports the job file in the HTTP process, so the job imports the renderer (and with it the addon) inside `execute()`. Checked: importing the job file leaves `psd_native.node` unloaded; the first `execute()` loads it. |
 | Template cache | `render()` reads files, so templates (large, reused) are kept on local disk, named by a hash of the Drive key and its `etag` (`disk.getMetaData`), with the key's extension. Downloads stream to a `.partial` file renamed into place. Artwork goes to a temporary file (extension kept: OIIO picks its reader by it first), removed afterwards. |
 | How the job was checked | Not in a real Adonis app. Type-checked against stand-in declarations shaped on the documented APIs (Job, JobOptions, Drive's `use`/`put`/`getStream`/`getMetaData`, logger), and run end to end through a loader hook that swaps in fakes (queue, logger, a Drive disk over a folder): render + upload with `contentType: 'image/webp'`; a second job reuses the cached template (1 download for 2 renders); `artwork_invalid` and `slot_not_found` finish without a retry; artwork missing from storage throws (retried); no temporary files left. |
-| Self-reference | The examples import `@yourshop/psd-native` by name, which Node and TypeScript resolve to this package's own `dist/` through `exports`. Renaming the scope (needed for GitHub Packages) means changing these imports too. |
+| Self-reference | The examples import `@auxiox/psd-native` by name, which Node and TypeScript resolve to this package's own `dist/` through `exports`. Renaming the package means changing these imports too. |
 | Tests | `test/unit/render-cli.test.ts` (7 tests, runs the CLI as a process; its PNG output is byte-identical to `render()`'s pixels) and `test/unit/mockup-renderer.test.ts` (3). Both run in CI on both platforms. |
+
+## Publishing on npmjs.com
+
+The package is `@auxiox/psd-native` on npmjs.com: public, MIT. (The spec's `@yourshop` scope was a
+placeholder; the spec file keeps it.)
+
+| Topic | Finding |
+| --- | --- |
+| Trusted publishing | The `package` job publishes with npm's trusted publishing (OIDC, `id-token: write`; npm 11.5.1+, which Node 24 ships). No npm token is stored: npm's granular write tokens expire within 90 days, and npm has announced the end of direct publishing with them (January 2027). The publisher configuration on npmjs.com names the GitHub user, the repository and `prebuild.yml`; `package.json`'s `repository.url` must match the repository. |
+| First version by hand | A trusted publisher can only be added to a package that already exists, so 0.1.0 is published from a logged-in machine, using the `.tgz` the `package` job built on `main` (both prebuilds, checked). A trusted publisher that hasn't published within 2 days of being added expires and has to be recreated. |
+| No provenance | npm only generates provenance for public source repositories; this one is private. Publishing with `--provenance` would fail, so the workflow doesn't pass it. |
+| Licence notices | MIT, BSD, Apache-2.0 and the rest require their notices with binary distributions, so the package carries `THIRD_PARTY_NOTICES.md` (generated by `tools/third-party-notices.mjs`). What is linked, checked against the binaries: PhotoshopAPI with compressed-image, which bundles c-blosc2 (with its own BloscLZ, FastLZ, LZ4, Zstd and Bitshuffle; zlib is turned off by `DEACTIVATE_ZLIB`) and nlohmann/json; simdutf and mio; node-addon-api; and 23 vcpkg ports per platform. **The platforms differ:** minizip-ng's `openssl` feature pulls OpenSSL 3 into the Linux binary only (macOS uses the system Security framework), and sse2neon is only built for Apple Silicon. The licence files of the ports both platforms share are byte-identical. |
+| Notices can't drift | Both CI builds run `tools/third-party-notices.mjs --check` on their vcpkg install tree: a port (name and version) missing from the committed file fails the build. |
+| Eigen | MPL-2.0, header-only, unmodified. For binary distribution MPL-2.0 asks to tell recipients where the source is; the notice points to the upstream 3.4.0 tag. |
 
 ## Sanitizers (step 6)
 

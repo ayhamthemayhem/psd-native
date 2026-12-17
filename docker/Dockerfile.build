@@ -41,6 +41,8 @@ RUN npm run build
 #    of its own, so `--target build` gives an image with everything built, for running single tests
 #    by hand.
 FROM build AS test
+RUN node tools/third-party-notices.mjs --check \
+      "build/vcpkg_installed/$(uname -m | sed 's/^x86_64$/x64/; s/^aarch64$/arm64/')-linux-psd/share"
 RUN ./build/psd_core_tests && npm test
 RUN npm run package:prebuild
 

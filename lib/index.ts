@@ -1,4 +1,4 @@
-// Public API of @yourshop/psd-native: input validation, loading the native binary, error mapping.
+// Public API of @auxiox/psd-native: input validation, loading the native binary, error mapping.
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
