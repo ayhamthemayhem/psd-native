@@ -5,5 +5,12 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["test/unit/**/*.ts", "test/stress/**/*.ts", "test/golden/**/*.ts", "test/helpers/**/*.ts"]
+  "include": [
+    "test/unit/**/*.ts",
+    "test/stress/**/*.ts",
+    "test/golden/**/*.ts",
+    "test/helpers/**/*.ts",
+    "tools/render-cli.ts",
+    "examples/mockup-renderer.ts"
+  ]
 }
