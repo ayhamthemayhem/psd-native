@@ -18,8 +18,7 @@ deps/PhotoshopAPI/thirdparty/vcpkg/packages
 deps/PhotoshopAPI/thirdparty/vcpkg/installed
 deps/PhotoshopAPI/thirdparty/vcpkg/vcpkg
 
-# Git. The submodules' .git files point into the parent's .git/modules, which isn't sent; only
-# vcpkg's history is, because vcpkg resolves vcpkg.json's baseline and version overrides from it.
+# Git data: not needed (vcpkg's pinned ports are plain files, see cmake/vcpkg-ports/README.md), and
+# the submodules' .git files point into a .git/modules that isn't sent anyway.
 .git
 **/.git
-!.git/modules/deps/PhotoshopAPI/modules/thirdparty/vcpkg

@@ -1,20 +1,12 @@
 {
-  "$comment": "Superset of deps/PhotoshopAPI/vcpkg.json. Keep the baseline and overrides in step with the submodule when bumping it. Differences: fmt 11.2.0 (11.0.2 fails under Apple Clang 21) and openimageio[webp] (WebP artwork).",
+  "$comment": "PhotoshopAPI's dependencies (deps/PhotoshopAPI/vcpkg.json) plus openimageio[webp] for WebP artwork. No builtin-baseline or overrides: ports come from the submodule's vcpkg checkout, and cmake/vcpkg-ports pins the overridden versions (see its README.md). Re-check both when bumping the submodule.",
   "name": "psd-native",
   "version-string": "0.1.0",
-  "builtin-baseline": "e3ed41868d5034bc608eaaa58383cd6ecdbb5ffb",
   "dependencies": [
     { "name": "openimageio", "features": ["webp"] },
     "fmt",
     "libdeflate",
     "stduuid",
     "eigen3"
-  ],
-  "overrides": [
-    { "name": "openimageio", "version": "3.0.9.1" },
-    { "name": "fmt", "version": "11.2.0" },
-    { "name": "libdeflate", "version": "1.22#0" },
-    { "name": "stduuid", "version": "1.2.3#0" },
-    { "name": "eigen3", "version": "3.4.0#4" }
   ]
 }

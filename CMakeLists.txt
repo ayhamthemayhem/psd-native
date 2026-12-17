@@ -4,12 +4,14 @@ cmake_minimum_required(VERSION 3.20)
 # checkout bundled in its submodule, driven by this repo's vcpkg.json (a superset of the
 # submodule's manifest). The toolchain must be set before project(). See docs/photoshopapi-notes.md.
 option(PSD_USE_VCPKG "Resolve PhotoshopAPI's dependencies with its bundled vcpkg" ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "13.5" CACHE STRING "Minimum macOS version")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version (what CI tests on; see docs/photoshopapi-notes.md)")
 if(PSD_USE_VCPKG AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/deps/PhotoshopAPI/thirdparty/vcpkg/scripts/buildsystems/vcpkg.cmake"
       CACHE FILEPATH "vcpkg toolchain")
   # Release-only static triplets (cmake/triplets): halves the dependency build time.
   set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/triplets" CACHE STRING "")
+  # Pinned port versions, in place of a baseline + overrides (cmake/vcpkg-ports/README.md).
+  set(VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vcpkg-ports" CACHE STRING "")
   if(NOT DEFINED VCPKG_TARGET_TRIPLET)
     execute_process(COMMAND uname -m OUTPUT_VARIABLE _psd_arch OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(_psd_arch MATCHES "^(arm64|aarch64)$")

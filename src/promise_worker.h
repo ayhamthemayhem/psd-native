@@ -41,7 +41,8 @@ class PromiseWorker : public Napi::AsyncWorker {
     // Hand the operation's freed memory back to the OS. glibc keeps freed memory in its per-thread
     // arenas, and raises its mmap threshold as large blocks are freed, so image-sized buffers end
     // up in arenas that never shrink: without this, 200 renders of a poster grow RSS by 250-400 MB
-    // on Linux (+60 MB with it; macOS's allocator returns the memory itself). Costs ~3% of a render.
+    // on Linux (+60 MB with it). Costs ~3% of a render. macOS's allocator already hands freed
+    // pages back (as reusable), so nothing is needed there.
     malloc_trim(0);
 #endif
   }
