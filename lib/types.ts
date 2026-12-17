@@ -17,7 +17,7 @@ export interface TemplateWarning {
     | 'text_layer_rasterized'
     | 'group_options_ignored'
   layerPath: string
-  message: string         // plain-language, safe to show a store owner
+  message: string         // plain-language, safe to show to end users
 }
 
 export interface InspectResult {
@@ -32,13 +32,13 @@ export interface InspectResult {
 export interface SlotInput {
   artworkPath: string     // PNG, JPEG or WebP
   fit?: FitMode           // default 'cover'
-  background?: [number, number, number, number] // RGBA 0-255, default transparent
+  background?: readonly [number, number, number, number] // RGBA 0-255, default transparent
 }
 
 export interface RenderRequest {
   templatePath: string
   slots: Record<string, SlotInput> // key = Slot.name
-  hideLayers?: string[]           // extra layer paths to skip
+  hideLayers?: readonly string[]  // extra layer paths to skip
 }
 
 export interface RenderResult {
@@ -48,6 +48,12 @@ export interface RenderResult {
   data: Buffer            // RGBA, 8-bit, sRGB, straight (non-premultiplied) alpha
   warnings: TemplateWarning[]
   timings: { loadMs: number; replaceMs: number; compositeMs: number }
+}
+
+/** Limits checked against file headers before any pixel data is decoded. */
+export interface LimitOptions {
+  maxBytes?: number       // largest template or artwork file, bytes; default 500 MiB
+  maxEdge?: number        // widest or tallest template or artwork, px; default 10,000
 }
 
 export type PsdErrorCode =

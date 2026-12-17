@@ -22,9 +22,10 @@ Rect intersect(Rect a, Rect b) {
   return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
 }
 
-Rect rect_of(const LayerPixels& p) {
-  return {p.x, p.y, p.x + int32_t(p.width), p.y + int32_t(p.height)};
-}
+// x + width, in 64 bits and held to int32's range (callers intersect with the canvas anyway).
+inline int32_t end_of(int32_t x, uint32_t width) { return int32_t(std::min<int64_t>(int64_t(x) + width, INT32_MAX)); }
+
+Rect rect_of(const LayerPixels& p) { return {p.x, p.y, end_of(p.x, p.width), end_of(p.y, p.height)}; }
 
 struct Ctx {
   uint32_t width;
@@ -48,8 +49,8 @@ struct Ctx {
 
 inline float mask_at(const MaskPixels* m, int32_t x, int32_t y) {
   if (!m) return 1.0f;
-  const int32_t mx = x - m->x, my = y - m->y;
-  if (mx < 0 || my < 0 || mx >= int32_t(m->width) || my >= int32_t(m->height)) return m->outside;
+  const int64_t mx = int64_t(x) - m->x, my = int64_t(y) - m->y;
+  if (mx < 0 || my < 0 || mx >= int64_t(m->width) || my >= int64_t(m->height)) return m->outside;
   return m->value[size_t(my) * m->width + size_t(mx)];
 }
 
@@ -139,6 +140,10 @@ LayerPixels crop_to_content(Canvas&& c) {
 
 // Render a node on its own: pixel layers with mask and fill folded into alpha (not opacity);
 // groups composited in isolation, with the group mask folded in.
+// A pixel layer with opacity x fill = 0 (a skipped adjustment layer, for one) adds nothing to the
+// canvas. It still matters as a clipping base.
+inline bool draws_nothing(const Node& n) { return n.kind == Node::Kind::pixels && n.opacity * n.fill <= 0.0f; }
+
 LayerPixels materialize(const Node& n, Ctx& ctx) {
   if (n.kind == Node::Kind::pixels) {
     LayerPixels px = n.pixels ? n.pixels() : LayerPixels{};
@@ -172,6 +177,7 @@ LayerPixels materialize(const Node& n, Ctx& ctx) {
 void draw_node(Canvas& dst, const Node& n, Ctx& ctx) {
   if (!n.visible) return;
   if (n.kind == Node::Kind::pixels) {
+    if (draws_nothing(n)) return;
     const BlendMode mode = ctx.mode(n);
     LayerPixels px = n.pixels ? n.pixels() : LayerPixels{};
     if (px.rgba.empty()) return;
@@ -346,7 +352,7 @@ void draw_stack(Canvas& dst, const std::vector<Node>& stack, Ctx& ctx) {
     } else if (base.visible) {
       std::vector<const Node*> clipped;
       for (size_t k = i + 1; k < j; ++k) {
-        if (stack[k].visible) clipped.push_back(&stack[k]);
+        if (stack[k].visible && !draws_nothing(stack[k])) clipped.push_back(&stack[k]);
       }
       if (clipped.empty()) {
         draw_node(dst, base, ctx);
@@ -369,21 +375,18 @@ MaskPixels multiply_masks(const MaskPixels& a, const MaskPixels& b) {
   int32_t x0, y0, x1, y1;
   if (ea || eb) {
     const MaskPixels& r = ea ? b : a;
-    x0 = r.x, y0 = r.y, x1 = r.x + int32_t(r.width), y1 = r.y + int32_t(r.height);
+    x0 = r.x, y0 = r.y, x1 = end_of(r.x, r.width), y1 = end_of(r.y, r.height);
   } else {
     x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
-    x1 = std::max(a.x + int32_t(a.width), b.x + int32_t(b.width));
-    y1 = std::max(a.y + int32_t(a.height), b.y + int32_t(b.height));
+    x1 = std::max(end_of(a.x, a.width), end_of(b.x, b.width));
+    y1 = std::max(end_of(a.y, a.height), end_of(b.y, b.height));
   }
   out.x = x0;
   out.y = y0;
-  out.width = uint32_t(x1 - x0);
-  out.height = uint32_t(y1 - y0);
+  out.width = uint32_t(int64_t(x1) - x0);
+  out.height = uint32_t(int64_t(y1) - y0);
   out.value.resize(size_t(out.width) * out.height);
-  auto sample = [](const MaskPixels& m, int32_t x, int32_t y) {
-    if (x < m.x || y < m.y || x >= m.x + int32_t(m.width) || y >= m.y + int32_t(m.height)) return m.outside;
-    return m.value[size_t(y - m.y) * m.width + size_t(x - m.x)];
-  };
+  auto sample = [](const MaskPixels& m, int32_t x, int32_t y) { return mask_at(&m, x, y); };
   for (int32_t y = y0; y < y1; ++y) {
     for (int32_t x = x0; x < x1; ++x) {
       out.value[size_t(y - y0) * out.width + size_t(x - x0)] = sample(a, x, y) * sample(b, x, y);
@@ -472,11 +475,28 @@ void collect_blend_warnings(const std::vector<Node>& stack, std::vector<Warning>
   for (const auto& w : warnings) {
     if (w.code == "blend_mode_unsupported") ctx.warned.insert(w.layer_path);
   }
+  // The layers draw_stack() would ask for a blend mode, in the same order: each base, then what is
+  // clipped to it. A hidden base hides its clipped layers; a base that draws nothing counts only
+  // when something is clipped to it.
   const std::function<void(const std::vector<Node>&)> walk = [&](const std::vector<Node>& nodes) {
-    for (const Node& n : nodes) {
-      if (!n.visible) continue;
-      ctx.mode(n);
-      if (n.kind == Node::Kind::group) walk(n.children);
+    size_t i = 0;
+    while (i < nodes.size()) {
+      size_t j = i + 1;
+      while (j < nodes.size() && nodes[j].clipped) ++j;
+      const Node& base = nodes[i];
+      if (base.visible) {
+        std::vector<const Node*> clipped;
+        for (size_t k = i + 1; k < j; ++k) {
+          if (nodes[k].visible && !draws_nothing(nodes[k])) clipped.push_back(&nodes[k]);
+        }
+        if (!clipped.empty() || !draws_nothing(base)) ctx.mode(base);
+        if (base.kind == Node::Kind::group) walk(base.children);
+        for (const Node* c : clipped) {
+          ctx.mode(*c);
+          if (c->kind == Node::Kind::group) walk(c->children);
+        }
+      }
+      i = j;
     }
   };
   walk(stack);

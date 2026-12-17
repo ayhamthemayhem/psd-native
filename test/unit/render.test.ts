@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
-import { rmSync, statSync } from 'node:fs'
+import { rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import { PsdError, render } from '../../dist/index.js'
 import type { PsdErrorCode, RenderRequest, RenderResult } from '../../dist/index.js'
 import { corpus, fixtures } from '../helpers/fixtures.ts'
 import type { Fixtures } from '../helpers/fixtures.ts'
+
+const { writePsdBuffer } = createRequire(import.meta.url)('ag-psd')
 
 let f: Fixtures
 before(async () => {
@@ -161,6 +166,86 @@ describe('render() results', () => {
     const r = await render({ templatePath: f.displayColor, slots: {} })
     assert.deepEqual(r.warnings.map((w) => w.code), ['text_layer_rasterized'])
   })
+
+  test('without slots, any layered document is composited as it is', async () => {
+    for (const path of [corpus('SmartObjects/smart_objects_transformed.psd'), corpus('Groups/Groups_16bit.psd'), corpus('SingleLayer/SingleLayer_32bit.psb'), f.poster]) {
+      const out = await render({ templatePath: path, slots: {} })
+      assert.equal(out.data.length, out.width * out.height * 4, path)
+      assert.ok(out.data.some((b) => b !== 0), `${path}: not blank`)
+    }
+  })
+
+  test('skipped adjustment layers: what is clipped to one shows inside its mask; clipped, one changes nothing', async () => {
+    // Brightness/contrast (not applied) masked to the left half, with a red layer clipped to it; a
+    // blue square with another adjustment layer clipped to it.
+    const fill = (w: number, h: number, at: (x: number) => Rgba) => {
+      const data = new Uint8ClampedArray(w * h * 4)
+      for (let i = 0; i < w * h; i++) data.set(at(i % w), i * 4)
+      return { width: w, height: h, data }
+    }
+    const path = join(f.dir, 'adjustment-clip.psd')
+    writeFileSync(
+      path,
+      writePsdBuffer({
+        width: 64,
+        height: 48,
+        children: [
+          { name: 'Background', left: 0, top: 0, imageData: fill(64, 48, () => WHITE) },
+          {
+            name: 'Brightness',
+            adjustment: { type: 'brightness/contrast', brightness: 20, contrast: 0 },
+            mask: { left: 0, top: 0, right: 64, bottom: 48, defaultColor: 0, imageData: fill(64, 48, (x) => (x < 32 ? WHITE : [0, 0, 0, 255])) },
+          },
+          { name: 'Red', clipping: true, left: 0, top: 0, imageData: fill(64, 48, () => RED) },
+          { name: 'Blue', left: 40, top: 30, imageData: fill(16, 16, () => BLUE) },
+          { name: 'Contrast', clipping: true, adjustment: { type: 'brightness/contrast', brightness: 0, contrast: 30 } },
+        ],
+      }),
+    )
+    const out = await render({ templatePath: path, slots: {} })
+    assert.deepEqual(pixel(out, 10, 20), RED)
+    assert.deepEqual(pixel(out, 50, 20), WHITE)
+    assert.deepEqual(pixel(out, 48, 38), BLUE)
+    assert.deepEqual(out.warnings.map((w) => w.code), ['adjustment_layer_skipped', 'adjustment_layer_skipped'])
+  })
+
+  test('layers and masks that start off the canvas are cut at its edge, not shifted', async () => {
+    // A 64x48 canvas. The layer is 100x80 at (-40, -30) and encodes its own coordinates: red = 2x,
+    // green = 2y. Its mask is 60x40 at (-20, -10), with value 4 x its own x, and hides the layer
+    // everywhere else.
+    const make = (w: number, h: number, at: (x: number, y: number) => Rgba) => {
+      const data = new Uint8ClampedArray(w * h * 4)
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.set(at(x, y), (y * w + x) * 4)
+      return { width: w, height: h, data }
+    }
+    const path = join(f.dir, 'off-canvas.psd')
+    writeFileSync(
+      path,
+      writePsdBuffer({
+        width: 64,
+        height: 48,
+        children: [
+          { name: 'Background', left: 0, top: 0, imageData: make(64, 48, () => WHITE) },
+          {
+            name: 'Coordinates',
+            left: -40,
+            top: -30,
+            imageData: make(100, 80, (x, y) => [2 * x, 2 * y, 0, 255]),
+            mask: { left: -20, top: -10, right: 40, bottom: 30, defaultColor: 0, imageData: make(60, 40, (x) => [4 * x, 4 * x, 4 * x, 255]) },
+          },
+        ],
+      }),
+    )
+    const out = await render({ templatePath: path, slots: {} })
+    for (const [x, y] of [[0, 0], [10, 5], [39, 29], [20, 12]]) {
+      const m = Math.min(255, 4 * (x + 20)) / 255
+      const want = [2 * (x + 40) * m + 255 * (1 - m), 2 * (y + 30) * m + 255 * (1 - m), 255 * (1 - m)]
+      const got = pixel(out, x, y)
+      for (let c = 0; c < 3; c++) assert.ok(Math.abs(got[c] - want[c]) <= 2, `(${x}, ${y}): got ${got}, want ${want.map(Math.round)}`)
+    }
+    assert.deepEqual(pixel(out, 40, 20), WHITE, 'right of the mask')
+    assert.deepEqual(pixel(out, 63, 47), WHITE, 'past the layer')
+  })
 })
 
 describe('render() errors', () => {
@@ -180,9 +265,10 @@ describe('render() errors', () => {
     await rejectsWith(render({ templatePath: corpus('CMYK/CMYK_8.psd'), slots: {} }), 'unsupported_color_mode')
   })
 
-  test('no_design_slot: a template without @design layers, or without layers', async () => {
-    await rejectsWith(render({ templatePath: corpus('SmartObjects/smart_objects_transformed.psd'), slots: {} }), 'no_design_slot')
-    await rejectsWith(render({ templatePath: f.flat, slots: {} }), 'no_design_slot')
+  test('no_design_slot: slots requested from a document without @design layers', async () => {
+    const slots = { default: { artworkPath: f.artPoster } }
+    await rejectsWith(render({ templatePath: corpus('SmartObjects/smart_objects_transformed.psd'), slots }), 'no_design_slot')
+    await rejectsWith(render({ templatePath: f.flat, slots }), 'no_design_slot')
   })
 
   test('slot_not_found, before any artwork is read', async () => {
@@ -231,6 +317,7 @@ describe('render() input validation', () => {
     ['request null', call(null)],
     ['request an array', call([])],
     ['request a Map', call(new Map())],
+    ['slots a Map', call({ templatePath: t, slots: new Map([['default', { artworkPath: 'a.png' }]]) })],
     ['templatePath missing', call({ slots: {} })],
     ['templatePath empty', call({ templatePath: '', slots: {} })],
     ['templatePath with NUL', call({ templatePath: 'a\0.psd', slots: {} })],
@@ -240,10 +327,12 @@ describe('render() input validation', () => {
     ['artworkPath missing', call({ templatePath: t, slots: { default: {} } })],
     ['artworkPath a number', call({ templatePath: t, slots: { default: { artworkPath: 7 } } })],
     ['fit unknown', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', fit: 'fill' } } })],
+    ['fit null', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', fit: null } } })],
     ['background too short', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', background: [0, 0, 0] } } })],
     ['background over 255', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', background: [0, 0, 256, 0] } } })],
     ['background fractional', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', background: [0, 0.5, 0, 0] } } })],
     ['background a string', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', background: '#fff' } } })],
+    ['background sparse', call({ templatePath: t, slots: { default: { artworkPath: 'a.png', background: [255, , 0, 255] } } })],
     ['hideLayers a string', call({ templatePath: t, slots: {}, hideLayers: 'Background' })],
     ['hideLayers with a number', call({ templatePath: t, slots: {}, hideLayers: ['a', 1] })],
     ['opts a number', call({ templatePath: t, slots: {} }, 5)],
@@ -255,4 +344,14 @@ describe('render() input validation', () => {
       await assert.rejects(run(), TypeError)
     })
   }
+
+  test('accepts requests built in another realm or as class instances', async () => {
+    const fromVm = runInNewContext('({ templatePath: p, slots: {}, hideLayers: [] })', { p: f.poster }) as RenderRequest
+    assert.equal((await render(fromVm)).width, 1200)
+    class Request {
+      templatePath = f.poster
+      slots = {}
+    }
+    assert.equal((await render(new Request())).width, 1200)
+  })
 })

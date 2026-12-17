@@ -96,7 +96,10 @@ RenderRequest render_request_from_js(Napi::Env env, const Napi::Value& request, 
     }
   }
   req.limits = limits_from_js(env, opts);
-  return req;  // require_slot stays on: a template without slots is no_design_slot
+  // A request that names slots needs a document that has them (no_design_slot otherwise); one that
+  // names none composites any layered document as it is.
+  req.require_slot = !req.slots.empty();
+  return req;
 }
 
 Napi::Array to_js(Napi::Env env, const std::vector<Warning>& warnings) {

@@ -12,6 +12,7 @@
     "napi",
     "addon"
   ],
+  "author": "Ayham Kteash",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -49,7 +50,8 @@
     "build": "npm run build:native && npm run build:ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "test": "node --test 'test/unit/**/*.test.ts' 'test/golden/**/*.test.ts' && node --test --test-concurrency=1 'test/stress/**/*.test.ts'",
-    "package:prebuild": "cmake-js compile --CDCMAKE_BUILD_TYPE=Release && node tools/copy-prebuild.js"
+    "package:prebuild": "cmake-js compile --CDCMAKE_BUILD_TYPE=Release && node tools/copy-prebuild.js",
+    "prepublishOnly": "node tools/check-pack.mjs"
   },
   "dependencies": {
     "node-gyp-build": "^4.8.4"

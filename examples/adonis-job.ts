@@ -16,12 +16,12 @@
 // Render in a separate worker process:
 //   UV_THREADPOOL_SIZE=8 node ace queue:work --queue=mockups --concurrency=2
 // render() runs on libuv's thread pool; 8 threads leave room for file and network work next to
-// the renders. Start at concurrency 2 and raise it while watching memory (README, "Threads and
-// memory").
+// the renders. Start at concurrency 2 and raise it while watching memory (README, "Running in
+// production").
 //
 // psd-native is imported inside execute(), not at the top of this file: dispatching imports this
 // file in the HTTP process, and the HTTP process must never load the native addon (a crash in
-// native code ends the whole process; README, "Crashes").
+// native code ends the whole process; README, "Run renders in a worker process").
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { access, mkdir, rename, rm } from 'node:fs/promises'

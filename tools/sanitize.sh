@@ -51,7 +51,9 @@ asan_rt=$(find "$asan_rt" -name libclang_rt.asan_osx_dynamic.dylib | head -1)
 cp "$(command -v node)" build-asan-node/node
 codesign --force -s - build-asan-node/node 2> /dev/null
 npm run build:ts > /dev/null
-env "@YOURSHOP/PSD_NATIVE_PREBUILD=$PWD/build-asan-node" PSD_ASAN_RUNTIME="$asan_rt" PSD_NATIVE_SANITIZED=1 \
+# The variable's name follows the package name (node-gyp-build: name upper-cased, '-' -> '_').
+prebuild_var=$(node -p "require('./package.json').name.toUpperCase().replace(/-/g, '_') + '_PREBUILD'")
+env "$prebuild_var=$PWD/build-asan-node" PSD_ASAN_RUNTIME="$asan_rt" PSD_NATIVE_SANITIZED=1 \
   build-asan-node/node tools/test-asan.mjs
 
 echo "== sanitizers: clean"
