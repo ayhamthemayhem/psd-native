@@ -118,7 +118,7 @@ also publishes.
 | **Docker Hub refused the runners** | Twice in a row (2026-12-16), `setup-buildx-action` couldn't pull `moby/buildkit` from Docker Hub: "unauthorized: incorrect username or password", then "too many failed login attempts for username or IP address" (shared runner addresses). The Linux job now pulls through Google's Docker Hub mirror, `mirror.gcr.io`: the BuildKit image via `driver-opts`, and every `docker.io` image the build uses (`node:24-bookworm`) via a BuildKit registry mirror, which falls back to Docker Hub for images the mirror lacks. Checked: the mirror serves the same digests as Docker Hub. The Dockerfile is unchanged. |
 | Linux prebuild out of Docker | The Dockerfile's last stage is `FROM scratch` + the prebuild, so `docker build --output type=local,dest=prebuilds` writes `prebuilds/linux-x64/psd_native.node` after the build and tests ran. A plain `docker build` also builds it, so the tests always run. |
 | Fresh-checkout check | Before the first push, both jobs were run from a copy holding only what git tracks, with PhotoshopAPI unpatched: the patches apply (CMake's `git apply`, outside any repository there), build and all tests pass on macOS and in Docker. |
-| Package contents | `tools/check-pack.mjs`: `dist/`, `prebuilds/darwin-arm64/psd_native.node`, `prebuilds/linux-x64/psd_native.node`, plus npm's own `package.json` and `README.md`. 10 files, 20.9 MB packed, 58.6 MB unpacked. |
+| Package contents | `tools/check-pack.mjs`: `dist/`, `prebuilds/darwin-arm64/psd_native.node`, `prebuilds/linux-x64/psd_native.node`, `THIRD_PARTY_NOTICES.md`, plus npm's own `package.json`, `README.md` and `LICENSE`. 12 files, 20.8 MB packed, 58.5 MB unpacked. Maintainer documentation lives in `docs/maintaining.md`, which isn't shipped; the README is written for the package's users. |
 | Binaries not stripped | Neither has debug info. Their symbol tables (≈ 5.5 MB each) would save about 1 MB per platform compressed, and keep function names in crash stack traces, which matter for the crash caveat. Kept. |
 | **Memory test on macOS: footprint, not RSS** | GitHub's `macos-15` runner failed the 200-render test twice (RSS +270, +353 MB; +50 MB on macOS 26 here, which couldn't reproduce it even with `MallocXzoneEnabled=0` / `MallocNanoZone=0`). `vmmap -summary` at the end: the main malloc zone (`MallocHelperZone`) held 427 MB resident but only 28 MB dirty and 38 MB allocated. Not a leak: the allocator had handed the pages back as reusable, and macOS counts them as resident until it needs them. `malloc_zone_pressure_relief()` after each render changed nothing (tried, removed). So on macOS the test measures the physical footprint (`vmmap`'s "Physical footprint", what Activity Monitor shows), sampled every 20 renders; Linux keeps RSS, as the spec says. The test also reports RSS after a full GC and, on macOS when over the limit, the malloc zone table. |
 | Publishing | Superseded: see "Publishing on npmjs.com" below. (Step 8 targeted GitHub Packages, which only accepts a scope equal to the repository owner.) |
@@ -155,12 +155,44 @@ placeholder; the spec file keeps it.)
 | Notices can't drift | Both CI builds run `tools/third-party-notices.mjs --check` on their vcpkg install tree: a port (name and version) missing from the committed file fails the build. |
 | Eigen | MPL-2.0, header-only, unmodified. For binary distribution MPL-2.0 asks to tell recipients where the source is; the notice points to the upstream 3.4.0 tag. |
 
+## Pre-release review (0.1.0)
+
+Before the first npm release, the Node-API layer and the C++ core were reviewed for correctness and
+error handling (two separate reviews). What changed:
+
+| Finding | Fix |
+| --- | --- |
+| Terminating a `worker_threads` worker during a render aborted the process. The promise was settled after the worker's environment was gone; with `SetError`, node-addon-api builds the JS `Error` before `OnError` runs, and that can throw too. | `PromiseWorker` keeps the failure in C++ (`failure_`) and settles only in `OnOK`, catching anything settling throws. `NODE_API_SWALLOW_UNTHROWABLE_EXCEPTIONS` is defined. `test/unit/worker-threads.test.ts` terminates workers mid-render (and `process.exit`s inside them) in a child process. |
+| `parallel_rows` called `std::terminate` when a thread couldn't be created or a row function threw (`bad_alloc` in a blur). | The first exception is kept and rethrown after every thread is joined; when thread creation fails, the remaining rows run on the calling thread. |
+| Layer, mask and artboard rectangles come from the file and weren't checked: a small file could make the core allocate far more than the canvas (16 bytes a pixel). | `to_pixels` keeps only the part of a layer on the canvas; masks keep the canvas plus the feather's reach (3 x radius + 4 px); artboards are cut to the canvas. Covered by a render test with a layer and a mask that start off the canvas. |
+| A replaced smart object's own canvas (`original_width/height`) wasn't held to a limit; the artwork is fitted at that size. | Over `maxEdge` rejects with `too_large`, with the layer path. |
+| Mask feather was unbounded (an infinite or huge value overflowed the blur). | Finite values are held to 0–1000 px (Photoshop's range); anything else is 0. |
+| NaN in 32-bit channels passed `std::clamp` and spread through everything composited over it. | Stored values go through `unit()`: NaN becomes 0. |
+| `int32` overflow in rectangle arithmetic (`right - left` of records, `rect_of`, `mask_at`, `multiply_masks`), and an unchecked double-to-`int64` conversion of warp triangle bounds. | 64-bit arithmetic held to range; triangles with a non-finite corner are skipped and their bounds are held to just past the canvas before conversion. |
+| A skipped adjustment layer was hidden, so layers clipped to it disappeared. | It is now a full-canvas layer with fill 0: it draws nothing but stays the clipping base, so clipped layers show inside its mask. That is how Photoshop clips to adjustment layers; not yet measured against a stored composite. The corpus results are unchanged (51 pass, the 1 known FAIL). A layer that draws nothing (opacity x fill = 0) is left out of clip groups, and `inspect`'s blend-mode warnings now follow `draw_stack()` exactly (clipped layers on a hidden base no longer warn). |
+| `tools/sanitize.sh` set the old `PSD_NATIVE_PREBUILD`, so after the rename it silently tested the ordinary build. | The variable name is derived from `package.json`, and `tools/test-asan.mjs` stops unless the instrumented build would load. |
+| Unsupported platforms got node-gyp-build's bare "No native build was found". | `lib/index.ts` names the supported platforms and keeps the original error as `cause`. |
+| Request validation: objects from another realm and class instances were rejected; `fit: null`, sparse `background` arrays passed. | Fixed in `lib/index.ts`, with tests. |
+
+Left as they are, with the reasoning:
+
+- **Soft light** follows the W3C formula. Photoshop's may differ slightly; checking needs a stored
+  composite that uses it.
+- **Memory while PhotoshopAPI reads a document** isn't bounded by the limits: it decodes every
+  layer's channels at their declared size. The README tells users to render untrusted files in a
+  worker with a memory limit.
+- **Layerless documents** (only the merged image) reject with `no_design_slot`: PhotoshopAPI doesn't
+  read the merged-image section. Its `FileSection` offsets would let the core read it later.
+- **`render({ slots: {} })`** now composites any layered document, with or without `@design`
+  layers (asked for during the review); asking for a slot the document doesn't have still rejects.
+
 ## Sanitizers (step 6)
 
 `tools/sanitize.sh` builds with `-DPSD_SANITIZE=ON` (ASan + UBSan, `-g`) and runs the core tests,
 the PhotoshopAPI corpus through `psd_cli` (as-is and `--self-replace`), and the whole Node test
-suite against an instrumented addon (`@YOURSHOP/PSD_NATIVE_PREBUILD` points `node-gyp-build` at
-`build-asan-node/`).
+suite against an instrumented addon (`<PACKAGE NAME>_PREBUILD`, now `@AUXIOX/PSD_NATIVE_PREBUILD`, points
+`node-gyp-build` at `build-asan-node/`; `tools/test-asan.mjs` stops if the ordinary build would load,
+which is what happened unnoticed after the package was renamed, until the pre-release review).
 
 - Preloading Clang's ASan runtime into Node takes two workarounds. Node's official macOS binary is
   signed with the hardened runtime, which ignores `DYLD_INSERT_LIBRARIES`, so the script runs an

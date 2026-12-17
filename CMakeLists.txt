@@ -134,9 +134,12 @@ if(CMAKE_JS_INC)
   target_include_directories(psd_native SYSTEM PRIVATE ${CMAKE_JS_INC} ${NAPI_INC})
   target_link_libraries(psd_native PRIVATE psd_core ${CMAKE_JS_LIB})
   # _ALL: node-addon-api turns any C++ exception a callback throws into a JS error, not only
-  # Napi::Error, so none can escape into Node.
+  # Napi::Error, so none can escape into Node. SWALLOW_UNTHROWABLE: when the environment is shutting
+  # down (a worker thread terminated mid-render) and the error can't be thrown into JS, drop it
+  # instead of aborting the process (see also promise_worker.h).
   target_compile_definitions(psd_native PRIVATE NAPI_VERSION=9 NODE_ADDON_API_CPP_EXCEPTIONS
-    NODE_ADDON_API_CPP_EXCEPTIONS_ALL PSD_NATIVE_VERSION="${PSD_NATIVE_VERSION}")
+    NODE_ADDON_API_CPP_EXCEPTIONS_ALL NODE_API_SWALLOW_UNTHROWABLE_EXCEPTIONS
+    PSD_NATIVE_VERSION="${PSD_NATIVE_VERSION}")
   target_compile_options(psd_native PRIVATE ${PSD_WARNINGS})
   # Export only the Node-API entry points; keep the static dependencies' symbols (libpng, zlib,
   # TIFF, OpenImageIO, ...) local, so they can't clash with other native modules such as sharp.

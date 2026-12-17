@@ -27,8 +27,10 @@ inline unsigned core_threads() {
   return n;
 }
 
-// Calls fn(begin, end) on disjoint row ranges covering [0, rows). Small jobs run inline.
-// fn must not throw.
+// Calls fn(begin, end) on disjoint row ranges covering [0, rows). Small jobs run inline. If fn
+// throws (std::bad_alloc, say), the first exception is rethrown here after every thread has
+// finished; an exception must never leave a thread, or a running std::thread be destroyed, since
+// either ends the process. Rows no thread could be started for run on this thread.
 template <typename Fn>
 void parallel_rows(size_t rows, size_t work_per_row, Fn&& fn) {
   const unsigned max_threads = core_threads();
@@ -39,17 +41,35 @@ void parallel_rows(size_t rows, size_t work_per_row, Fn&& fn) {
     fn(size_t(0), rows);
     return;
   }
+  std::exception_ptr error;
+  std::mutex error_mutex;
+  auto guarded = [&](size_t b, size_t e) {
+    try {
+      fn(b, e);
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(error_mutex);
+      if (!error) error = std::current_exception();
+    }
+  };
   std::vector<std::thread> pool;
   pool.reserve(threads - 1);
   const size_t chunk = (rows + threads - 1) / threads;
+  size_t inline_from = rows;  // first row of the chunks left to this thread
   for (size_t t = 1; t < threads; ++t) {
     const size_t b = t * chunk;
     const size_t e = std::min(rows, b + chunk);
     if (b >= e) break;
-    pool.emplace_back([&fn, b, e] { fn(b, e); });
+    try {
+      pool.emplace_back([&guarded, b, e] { guarded(b, e); });
+    } catch (...) {
+      inline_from = b;  // couldn't start a thread (e.g. a container's process limit)
+      break;
+    }
   }
-  fn(size_t(0), std::min(rows, chunk));
+  guarded(size_t(0), std::min(rows, chunk));
+  if (inline_from < rows) guarded(inline_from, rows);
   for (auto& th : pool) th.join();
+  if (error) std::rethrow_exception(error);
 }
 
 // For uneven work: runs worker(claim) on up to core_threads() threads. claim(i) hands out the

@@ -241,34 +241,54 @@ inline float norm(T v) {
   else return float(v);
 }
 
+// A stored value as 0..1. NaN (possible in 32-bit files) becomes 0: a NaN pixel would otherwise
+// survive every layer composited over it.
+inline float unit(float v) { return v >= 0.0f ? std::min(v, 1.0f) : 0.0f; }
+
 // Planar channels (0, 1, 2 = RGB, -1 = alpha) -> interleaved straight RGBA floats. `get(index)`
 // returns the channel or an empty vector. A missing alpha channel means opaque.
 // `unpremultiply`: colour was premultiplied before rendering (see replace()).
+// `canvas_w` x `canvas_h` (unless 0): keep only the part of the rectangle on the document's canvas.
+// Nothing outside it is ever drawn, and a layer's rectangle can be far larger than the canvas,
+// while this buffer takes 16 bytes a pixel.
 template <typename T, typename Get>
-LayerPixels to_pixels(Get&& get, int32_t x, int32_t y, uint32_t w, uint32_t h, bool unpremultiply) {
-  LayerPixels px;
-  px.x = x;
-  px.y = y;
-  px.width = w;
-  px.height = h;
+LayerPixels to_pixels(Get&& get, int32_t x, int32_t y, uint32_t w, uint32_t h, bool unpremultiply,
+                      uint32_t canvas_w = 0, uint32_t canvas_h = 0) {
   const size_t n = size_t(w) * h;
-  if (n == 0) return px;
+  int64_t x0 = x, y0 = y, x1 = int64_t(x) + w, y1 = int64_t(y) + h;  // the part kept
+  if (canvas_w != 0 && canvas_h != 0) {
+    x0 = std::max<int64_t>(x0, 0);
+    y0 = std::max<int64_t>(y0, 0);
+    x1 = std::min<int64_t>(x1, canvas_w);
+    y1 = std::min<int64_t>(y1, canvas_h);
+  }
+  LayerPixels px;
+  px.x = int32_t(x0);
+  px.y = int32_t(y0);
+  if (n == 0 || x1 <= x0 || y1 <= y0) return px;  // nothing to draw
+  px.width = uint32_t(x1 - x0);
+  px.height = uint32_t(y1 - y0);
+  const size_t kn = size_t(px.width) * px.height;
   bool any = false;
-  std::vector<float> rgba(n * 4, 0.0f);
+  std::vector<float> rgba(kn * 4, 0.0f);
   for (int c = 0; c < 4; ++c) {
     const std::vector<T> data = get(c == 3 ? -1 : c);
     if (data.size() != n) {
       if (c == 3) {
-        for (size_t i = 0; i < n; ++i) rgba[i * 4 + 3] = 1.0f;
+        for (size_t i = 0; i < kn; ++i) rgba[i * 4 + 3] = 1.0f;
       }
       continue;
     }
     any = true;
-    for (size_t i = 0; i < n; ++i) rgba[i * 4 + c] = std::clamp(norm<T>(data[i]), 0.0f, 1.0f);
+    for (uint32_t row = 0; row < px.height; ++row) {
+      const T* src = data.data() + size_t(y0 - y + row) * w + size_t(x0 - x);
+      float* dst = rgba.data() + size_t(row) * px.width * 4 + c;
+      for (uint32_t col = 0; col < px.width; ++col) dst[size_t(col) * 4] = unit(norm<T>(src[col]));
+    }
   }
   if (!any) return px;
   if (unpremultiply) {
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < kn; ++i) {
       float* p = rgba.data() + i * 4;
       if (p[3] > 1e-6f) {
         for (int c = 0; c < 3; ++c) p[c] = std::min(1.0f, p[c] / p[3]);
@@ -367,19 +387,24 @@ ArtboardInfo parse_artboard(const std::vector<std::byte>& raw, bool linear) {
   return a;
 }
 
+// right - left of a record's rectangle, 0 if inverted; in 64 bits, so extreme coordinates can't overflow.
+uint32_t span(int64_t from, int64_t to) { return uint32_t(std::clamp<int64_t>(to - from, 0, UINT32_MAX)); }
+
 MaskRecord to_mask_record(const psapi::LayerRecords::LayerMask& m, bool vector) {
   MaskRecord r;
   r.present = true;
   r.left = m.m_Left;
   r.top = m.m_Top;
-  r.width = uint32_t(std::max(0, m.m_Right - m.m_Left));
-  r.height = uint32_t(std::max(0, m.m_Bottom - m.m_Top));
+  r.width = span(m.m_Left, m.m_Right);
+  r.height = span(m.m_Top, m.m_Bottom);
   r.default_color = m.m_DefaultColor;
   r.disabled = m.m_Disabled;
   const auto& density = vector ? m.m_VectorMaskDensity : m.m_UserMaskDensity;
   const auto& feather = vector ? m.m_VectorMaskFeather : m.m_UserMaskFeather;
   if (density.has_value()) r.density = float(*density) / 255.0f;
-  if (feather.has_value()) r.feather = std::max(0.0, double(*feather));
+  // Photoshop's feather goes up to 1000 px; anything else in a file (inf, NaN, 1e9) would overflow
+  // the blur's arithmetic or ask for a huge mask.
+  if (feather.has_value() && std::isfinite(double(*feather))) r.feather = std::clamp(double(*feather), 0.0, 1000.0);
   return r;
 }
 
@@ -459,8 +484,8 @@ std::vector<RecordInfo> scan_records(psapi::LayerInfo& li, bool linear) {
     // The record's rectangle is exactly the pixel rectangle of its colour/alpha channels.
     ri.left = r.m_Left;
     ri.top = r.m_Top;
-    ri.width = uint32_t(std::max(0, r.m_Right - r.m_Left));
-    ri.height = uint32_t(std::max(0, r.m_Bottom - r.m_Top));
+    ri.width = span(r.m_Left, r.m_Right);
+    ri.height = span(r.m_Top, r.m_Bottom);
     ri.has_bounds = true;
     out.push_back(std::move(ri));
   }
@@ -473,8 +498,8 @@ class Document final : public PsdDocument {
 
  public:
   Document(const std::string& path, const HeaderInfo& header, std::unique_ptr<psapi::PhotoshopFile> doc,
-           std::vector<RecordInfo> infos, std::string slot_layer)
-      : header_(header), file_(std::move(doc), path), slot_layer_(std::move(slot_layer)) {
+           std::vector<RecordInfo> infos, std::string slot_layer, uint32_t max_edge)
+      : header_(header), file_(std::move(doc), path), slot_layer_(std::move(slot_layer)), max_edge_(max_edge) {
     walk(file_.layers(), "");
     if (infos.size() == entries_.size()) {
       for (size_t i = 0; i < infos.size(); ++i) entries_[i].info = std::move(infos[i]);
@@ -515,6 +540,14 @@ class Document final : public PsdDocument {
     std::map<std::pair<size_t, size_t>, ImageF> fitted_by_size;
     for (const auto& so : targets) {
       const size_t ow = so->original_width(), oh = so->original_height();
+      // The artwork is fitted at this size (two buffers of 16 bytes a pixel), so it is held to the
+      // same edge limit as the document and the artwork.
+      if (ow > max_edge_ || oh > max_edge_) {
+        throw PsdError(ErrorCode::too_large,
+                       "The smart object's canvas is " + std::to_string(ow) + "x" + std::to_string(oh) +
+                           " px, over the " + std::to_string(max_edge_) + " px limit (maxEdge)",
+                       entries_[index_.at(so.get())].path);
+      }
       ImageF& fitted = fitted_by_size[{ow, oh}];
       if (fitted.px.empty()) fitted = fit_artwork(artwork, fit, uint32_t(ow), uint32_t(oh), background);
       replaced_[so.get()] = std::make_shared<LayerPixels>(
@@ -627,26 +660,38 @@ class Document final : public PsdDocument {
       if (layer->mask_density().has_value()) rec.density = float(*layer->mask_density()) / 255.0f;
     }
     if (!rec.present || rec.disabled) return {};
-    return [layer, rec]() -> std::optional<MaskPixels> {
+    return [layer, rec, cw = header_.width, ch = header_.height]() -> std::optional<MaskPixels> {
       const size_t n = size_t(rec.width) * rec.height;
-      return make_mask(rec, n && layer->has_mask() ? layer->get_mask() : std::vector<T>{});
+      return make_mask(rec, n && layer->has_mask() ? layer->get_mask() : std::vector<T>{}, cw, ch);
     };
   }
 
   // A mask record plus its channel data (empty or wrong-sized data = the default colour everywhere).
-  static MaskPixels make_mask(const MaskRecord& rec, const std::vector<T>& data) {
+  // Only the part of the mask that can affect the canvas is kept: the canvas plus the feather's
+  // reach (the blur spreads ~3 x its radius), like to_pixels().
+  static MaskPixels make_mask(const MaskRecord& rec, const std::vector<T>& data, uint32_t canvas_w, uint32_t canvas_h) {
     MaskPixels m;
     const float density = rec.density;
     auto apply = [density](float v) { return 1.0f - density * (1.0f - v); };
     m.outside = apply(float(rec.default_color) / 255.0f);
     const size_t n = size_t(rec.width) * rec.height;
     if (n > 0 && data.size() == n) {
-      m.x = rec.left;
-      m.y = rec.top;
-      m.width = rec.width;
-      m.height = rec.height;
-      m.value.resize(n);
-      for (size_t i = 0; i < n; ++i) m.value[i] = apply(std::clamp(norm<T>(data[i]), 0.0f, 1.0f));
+      const int64_t margin = int64_t(std::ceil(3.0 * rec.feather)) + 4;
+      const int64_t x0 = std::max<int64_t>(rec.left, -margin), y0 = std::max<int64_t>(rec.top, -margin);
+      const int64_t x1 = std::min<int64_t>(int64_t(rec.left) + rec.width, int64_t(canvas_w) + margin);
+      const int64_t y1 = std::min<int64_t>(int64_t(rec.top) + rec.height, int64_t(canvas_h) + margin);
+      if (x1 > x0 && y1 > y0) {
+        m.x = int32_t(x0);
+        m.y = int32_t(y0);
+        m.width = uint32_t(x1 - x0);
+        m.height = uint32_t(y1 - y0);
+        m.value.resize(size_t(m.width) * m.height);
+        for (uint32_t row = 0; row < m.height; ++row) {
+          const T* src = data.data() + size_t(y0 - rec.top + row) * rec.width + size_t(x0 - rec.left);
+          float* dst = m.value.data() + size_t(row) * m.width;
+          for (uint32_t col = 0; col < m.width; ++col) dst[col] = apply(unit(norm<T>(src[col])));
+        }
+      }
     }
     if (rec.feather > 0.0) feather_mask(m, rec.feather);
     return m;
@@ -664,7 +709,7 @@ class Document final : public PsdDocument {
             e.layer->width(), e.layer->height()};
   }
 
-  static LayerPixels unparsed_pixels(const LayerPtr& layer, Rect r) {
+  static LayerPixels unparsed_pixels(const LayerPtr& layer, Rect r, uint32_t canvas_w, uint32_t canvas_h) {
     auto& store = UnparsedImage<T>::of(*layer);
     return to_pixels<T>(
         [&](int idx) -> std::vector<T> {
@@ -673,11 +718,11 @@ class Document final : public PsdDocument {
           }
           return {};
         },
-        r.x, r.y, r.w, r.h, false);
+        r.x, r.y, r.w, r.h, false, canvas_w, canvas_h);
   }
 
   // Channels taken from the raw layer record by scan_records().
-  static LayerPixels stored_pixels(const RecordInfo& info) {
+  static LayerPixels stored_pixels(const RecordInfo& info, uint32_t canvas_w, uint32_t canvas_h) {
     return to_pixels<T>(
         [&](int idx) -> std::vector<T> {
           for (const auto& [i, ch] : info.stored) {
@@ -685,7 +730,7 @@ class Document final : public PsdDocument {
           }
           return {};
         },
-        info.left, info.top, info.width, info.height, false);
+        info.left, info.top, info.width, info.height, false, canvas_w, canvas_h);
   }
 
   static bool has_unparsed_pixels(const LayerPtr& layer, Rect r) {
@@ -698,13 +743,17 @@ class Document final : public PsdDocument {
   }
 
   // An artboard draws its background colour under its layers and clips them to its rectangle.
-  static void add_artboard(Node& n, const ArtboardInfo& ab) {
-    const uint32_t w = uint32_t(ab.right - ab.left), h = uint32_t(ab.bottom - ab.top);
+  static void add_artboard(Node& n, const ArtboardInfo& ab, uint32_t canvas_w, uint32_t canvas_h) {
+    // The artboard's rectangle on the canvas (it comes from a descriptor and can be anything).
+    const int32_t left = int32_t(std::clamp<int64_t>(ab.left, 0, canvas_w));
+    const int32_t top = int32_t(std::clamp<int64_t>(ab.top, 0, canvas_h));
+    const uint32_t w = uint32_t(std::clamp<int64_t>(ab.right, left, canvas_w) - left);
+    const uint32_t h = uint32_t(std::clamp<int64_t>(ab.bottom, top, canvas_h) - top);
     if (ab.background_type != 3) {
       Node bg;
       bg.path = n.path;
-      bg.pixels = [ab, w, h] {
-        LayerPixels px{ab.left, ab.top, w, h, std::vector<float>(size_t(w) * h * 4)};
+      bg.pixels = [ab, left, top, w, h] {
+        LayerPixels px{left, top, w, h, std::vector<float>(size_t(w) * h * 4)};
         for (size_t i = 0; i < size_t(w) * h; ++i) {
           px.rgba[i * 4] = ab.color[0];
           px.rgba[i * 4 + 1] = ab.color[1];
@@ -716,10 +765,10 @@ class Document final : public PsdDocument {
       n.children.insert(n.children.begin(), std::move(bg));
     }
     auto inner = n.mask;
-    n.mask = [inner, ab, w, h]() -> std::optional<MaskPixels> {
+    n.mask = [inner, left, top, w, h]() -> std::optional<MaskPixels> {
       MaskPixels clip;
-      clip.x = ab.left;
-      clip.y = ab.top;
+      clip.x = left;
+      clip.y = top;
       clip.width = w;
       clip.height = h;
       clip.value.assign(size_t(w) * h, 1.0f);
@@ -756,12 +805,12 @@ class Document final : public PsdDocument {
       if (auto g = std::dynamic_pointer_cast<psapi::GroupLayer<T>>(layer)) {
         n.kind = Node::Kind::group;
         n.children = build(g->layers(), drawn, hide, warnings);
-        if (e.info.artboard.present) add_artboard(n, e.info.artboard);
+        if (e.info.artboard.present) add_artboard(n, e.info.artboard, header_.width, header_.height);
       } else if (auto so = std::dynamic_pointer_cast<psapi::SmartObjectLayer<T>>(layer)) {
         const Entry* ep = &e;
         n.pixels = [this, so, ep]() -> LayerPixels {
           if (auto it = replaced_.find(so.get()); it != replaced_.end()) return *it->second;
-          if (!ep->info.stored.empty()) return stored_pixels(ep->info);
+          if (!ep->info.stored.empty()) return stored_pixels(ep->info, header_.width, header_.height);
           auto data = so->get_image_data();  // fallback: PhotoshopAPI's own render
           return to_pixels<T>(
               [&](int idx) {
@@ -769,10 +818,10 @@ class Document final : public PsdDocument {
                 return f == data.end() ? std::vector<T>{} : std::move(f->second);
               },
               int32_t(std::lround(so->top_left_x())), int32_t(std::lround(so->top_left_y())), so->width(),
-              so->height(), false);
+              so->height(), false, header_.width, header_.height);
         };
       } else if (auto il = std::dynamic_pointer_cast<psapi::ImageLayer<T>>(layer)) {
-        n.pixels = [il]() -> LayerPixels {
+        n.pixels = [il, cw = header_.width, ch = header_.height]() -> LayerPixels {
           const int32_t x = int32_t(std::lround(il->top_left_x())), y = int32_t(std::lround(il->top_left_y()));
           std::unordered_map<int, std::vector<T>> data;
           try {
@@ -791,25 +840,34 @@ class Document final : public PsdDocument {
                 auto f = data.find(idx);
                 return f == data.end() ? std::vector<T>{} : std::move(f->second);
               },
-              x, y, il->width(), il->height(), false);
+              x, y, il->width(), il->height(), false, cw, ch);
         };
       } else if (std::dynamic_pointer_cast<psapi::TextLayer<T>>(layer)) {
         warn("text_layer_rasterized",
              "Text is drawn as Photoshop last saved it. Fonts are not re-rendered, so editing the text needs Photoshop.");
         const Entry* ep = &e;
-        n.pixels = [layer, ep, r = stored_rect(e)] {
-          return ep->info.stored.empty() ? unparsed_pixels(layer, r) : stored_pixels(ep->info);
+        n.pixels = [layer, ep, r = stored_rect(e), cw = header_.width, ch = header_.height] {
+          return ep->info.stored.empty() ? unparsed_pixels(layer, r, cw, ch) : stored_pixels(ep->info, cw, ch);
         };
       } else if (std::dynamic_pointer_cast<psapi::ShapeLayer<T>>(layer)) {
-        n.pixels = [layer, r = stored_rect(e)] { return unparsed_pixels(layer, r); };
+        n.pixels = [layer, r = stored_rect(e), cw = header_.width, ch = header_.height] {
+          return unparsed_pixels(layer, r, cw, ch);
+        };
       } else if (std::dynamic_pointer_cast<psapi::AdjustmentLayer<T>>(layer)) {
         if (!e.info.fill_kind.empty() && has_unparsed_pixels(layer, stored_rect(e))) {
-          n.pixels = [layer, r = stored_rect(e)] { return unparsed_pixels(layer, r); };  // fill layer with stored pixels
+          n.pixels = [layer, r = stored_rect(e), cw = header_.width, ch = header_.height] {
+            return unparsed_pixels(layer, r, cw, ch);  // fill layer with stored pixels
+          };
         } else {
           warn("adjustment_layer_skipped", e.info.fill_kind.empty()
                                                ? "Adjustment layers aren't applied; this one is skipped."
                                                : "This " + e.info.fill_kind + " fill layer has no stored pixels, so it's skipped.");
-          n.visible = false;
+          // Nothing of it is drawn (fill 0), but it stays a clipping base: like Photoshop, layers
+          // clipped to it show inside its mask, as it covers the whole canvas.
+          n.fill = 0.0f;
+          n.pixels = [cw = header_.width, ch = header_.height] {
+            return LayerPixels{0, 0, cw, ch, std::vector<float>(size_t(cw) * ch * 4, 1.0f)};
+          };
         }
       } else {
         n.visible = false;  // artboards and anything else without pixels
@@ -829,10 +887,12 @@ class Document final : public PsdDocument {
   std::vector<Slot> slots_;
   std::unordered_map<const psapi::Layer<T>*, std::shared_ptr<LayerPixels>> replaced_;
   std::string slot_layer_;
+  uint32_t max_edge_;  // Limits::max_edge, for replaced smart objects' canvases
 };
 
 template <typename T>
-std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& header, const std::string& slot_layer) {
+std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& header, const std::string& slot_layer,
+                                     uint32_t max_edge) {
   auto doc = std::make_unique<psapi::PhotoshopFile>();
   {
     psapi::File in(path);
@@ -841,10 +901,10 @@ std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& 
   }
   psapi::LayerInfo* li = layer_info_of(*doc, header.depth);
   if (!li || li->m_LayerRecords.empty()) {
-    throw PsdError(ErrorCode::no_design_slot, "The template has no layers (only a flattened background), so it has no @design slot");
+    throw PsdError(ErrorCode::no_design_slot, "The document has no layers, only a flattened image: psd-native renders layered documents");
   }
   auto infos = scan_records(*li, header.depth == 32);
-  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer);
+  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer, max_edge);
 }
 
 }  // namespace
@@ -894,9 +954,9 @@ std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Li
   const HeaderInfo h = read_header(path, limits);
   try {
     switch (h.depth) {
-      case 8: return open_as<psapi::bpp8_t>(path, h, slot_layer);
-      case 16: return open_as<psapi::bpp16_t>(path, h, slot_layer);
-      default: return open_as<psapi::bpp32_t>(path, h, slot_layer);
+      case 8: return open_as<psapi::bpp8_t>(path, h, slot_layer, limits.max_edge);
+      case 16: return open_as<psapi::bpp16_t>(path, h, slot_layer, limits.max_edge);
+      default: return open_as<psapi::bpp32_t>(path, h, slot_layer, limits.max_edge);
     }
   } catch (const PsdError&) {
     throw;

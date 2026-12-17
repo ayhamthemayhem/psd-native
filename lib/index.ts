@@ -3,15 +3,9 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import type { FitMode, InspectResult, PsdErrorCode, RenderRequest, RenderResult } from './types.js'
+import type { FitMode, InspectResult, LimitOptions, PsdErrorCode, RenderRequest, RenderResult } from './types.js'
 
 export type * from './types.js'
-
-/** Limits checked before any pixel data is decoded. Defaults: 500 MB, 10,000 px. */
-interface LimitOptions {
-  maxBytes?: number
-  maxEdge?: number
-}
 
 // The request as the binary takes it: slots as an array, defaults filled in.
 interface NativeRenderRequest {
@@ -29,7 +23,21 @@ interface NativeAddon {
 
 const require = createRequire(import.meta.url)
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const native = require('node-gyp-build')(root) as NativeAddon // prebuilds/<platform>-<arch>/ or build/Release/
+const native = loadNative() // prebuilds/<platform>-<arch>/ or build/Release/
+
+function loadNative(): NativeAddon {
+  try {
+    return require('node-gyp-build')(root) as NativeAddon
+  } catch (error) {
+    const platform = `${process.platform}-${process.arch}`
+    throw new Error(
+      `@auxiox/psd-native couldn't load its native binary on ${platform}. It ships binaries for darwin-arm64 ` +
+        `(macOS 15+) and linux-x64 (glibc 2.35+, a CPU with AVX2); Alpine/musl, Windows, Intel Macs and ` +
+        `Linux arm64 aren't supported. ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    )
+  }
+}
 
 const ERROR_CODES: ReadonlySet<string> = new Set<PsdErrorCode>([
   'file_not_found',
@@ -91,10 +99,11 @@ export async function render(request: RenderRequest, opts?: LimitOptions): Promi
 
 const FIT_MODES: ReadonlySet<unknown> = new Set<FitMode>(['cover', 'contain', 'stretch'])
 
+// An ordinary object: object literals, Object.create(null), class instances and objects from
+// another realm (vm contexts, test runners). Not arrays, Maps, Sets, Dates... (`slots` as a Map
+// would otherwise be read as having no slots at all). Only own enumerable properties are read.
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
+  return typeof value === 'object' && value !== null && Object.prototype.toString.call(value) === '[object Object]'
 }
 
 function checkRequest(request: unknown): NativeRenderRequest {
@@ -106,7 +115,7 @@ function checkRequest(request: unknown): NativeRenderRequest {
     const where = `request.slots[${JSON.stringify(name)}]`
     if (!isPlainObject(input)) throw new TypeError(`${where} must be an object`)
     const artworkPath = checkPath(`${where}.artworkPath`, input.artworkPath)
-    const fit = input.fit ?? 'cover'
+    const fit = input.fit === undefined ? 'cover' : input.fit
     if (!FIT_MODES.has(fit)) throw new TypeError(`${where}.fit must be 'cover', 'contain' or 'stretch'`)
     const entry: NativeRenderRequest['slots'][number] = { name, artworkPath, fit: fit as FitMode }
     if (input.background !== undefined) entry.background = checkBackground(`${where}.background`, input.background)
@@ -123,10 +132,15 @@ function checkRequest(request: unknown): NativeRenderRequest {
 }
 
 function checkBackground(name: string, value: unknown): [number, number, number, number] {
-  if (!Array.isArray(value) || value.length !== 4 || !value.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
-    throw new TypeError(`${name} must be [r, g, b, a] with whole numbers 0-255`)
+  const out: number[] = []
+  if (Array.isArray(value) && value.length === 4) {
+    for (let i = 0; i < 4; i++) {
+      const c: unknown = value[i] // indexed, not every(): every() skips the holes of a sparse array
+      if (typeof c === 'number' && Number.isInteger(c) && c >= 0 && c <= 255) out.push(c)
+    }
   }
-  return [value[0], value[1], value[2], value[3]]
+  if (out.length !== 4) throw new TypeError(`${name} must be [r, g, b, a] with whole numbers 0-255`)
+  return [out[0], out[1], out[2], out[3]]
 }
 
 function checkPath(name: string, value: unknown): string {

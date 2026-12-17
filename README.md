@@ -1,31 +1,55 @@
 # @auxiox/psd-native
 
-Renders product mockups from Photoshop templates in Node.js. Give it a PSD or PSB with a smart
-object named `@design` and a piece of artwork; it puts the artwork in the smart object (with the
-template's transform, perspective or warp), composites the document the way Photoshop does and
-returns the pixels as RGBA. It is a Node-API addon over the C++ library
-[PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) (BSD-3-Clause); no Photoshop needed.
+[![npm version](https://img.shields.io/npm/v/@auxiox/psd-native.svg)](https://www.npmjs.com/package/@auxiox/psd-native)
+[![license: MIT](https://img.shields.io/npm/l/@auxiox/psd-native.svg)](#license)
+[![node](https://img.shields.io/node/v/@auxiox/psd-native.svg)](#install)
+
+Render Photoshop documents in Node.js, without Photoshop.
+
+`@auxiox/psd-native` reads PSD and PSB files, composites their layers the way Photoshop does
+(blend modes, masks, clipping, groups) and gives you the pixels. It can also swap the contents of
+smart objects for your own images, following the smart object's transform, perspective and warp, so
+one document can be rendered again and again with different pictures in it.
+
+It is a Node-API addon over the C++ library [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI),
+with prebuilt binaries: nothing to compile and no system libraries to install. The pixels come back
+as raw RGBA, ready for [sharp](https://sharp.pixelplumbing.com) or any other image library.
 
 ```ts
 import { render } from '@auxiox/psd-native'
 import sharp from 'sharp'
 
-const out = await render({
-  templatePath: '/cache/templates/tee-front.psd',
-  slots: { default: { artworkPath: '/tmp/art.png', fit: 'contain' } },
-})
-await sharp(out.data, { raw: { width: out.width, height: out.height, channels: 4 } })
-  .resize({ width: 2000, height: 2000, fit: 'inside' })
-  .webp({ quality: 85 })
-  .toFile('/tmp/tee-front.webp')
+const image = await render({ templatePath: 'poster.psd', slots: {} })
+
+await sharp(image.data, { raw: { width: image.width, height: image.height, channels: 4 } })
+  .png()
+  .toFile('poster.png')
 ```
 
-- [Install](#install) · [Platforms](#platforms) · [API](#api) · [Templates](#template-authoring-rules) ·
-  [Command line](#trying-templates-from-the-command-line) ·
-  [Threads and memory](#threads-memory-and-the-worker-process) · [Crashes](#crashes) ·
-  [Adonis queue job](#in-an-adonis-queue-job) · [Production image](#production-docker-image)
-- Maintainers: [Building](#building-from-source) · [Tests](#tests) · [Releases](#ci-and-releases) ·
-  [Updating PhotoshopAPI](#updating-photoshopapi) · [Licences](#licences)
+## Features
+
+- **Composite PSD and PSB files** (RGB, 8, 16 or 32 bits per channel) into 8-bit sRGB RGBA.
+- **Photoshop-accurate layer compositing**: every blend mode except dissolve, pixel and vector masks
+  (with feather and density), clipping masks, layer and fill opacity, groups (pass-through and
+  isolated), artboards, shape and fill layers. Renders are compared against the composites Photoshop
+  saves in its files: at most 0.5% of pixels differ, 1.5% with warps.
+- **Replace smart object contents** with PNG, JPEG or WebP images, fitted to the smart object's
+  canvas and placed with its scale, rotation, perspective and warp (custom warps included).
+- **Hide layers** for a single render, by path or by naming convention.
+- **Inspect documents**: size, bit depth, replaceable smart objects, and the features that won't
+  render exactly like Photoshop.
+- **Async and non-blocking**: work runs on libuv's thread pool; every call returns a Promise.
+- **Careful with files you didn't make**: file size and dimensions are checked before pixels are
+  decoded, the parser has been fuzzed under AddressSanitizer, and every failure is a `PsdError`
+  with a stable `code`.
+- **TypeScript types** included. ES module; `require()` works too.
+
+## Contents
+
+[Install](#install) · [Examples](#examples) · [API](#api) · [Errors](#errors) ·
+[Warnings](#warnings) · [Preparing documents](#preparing-documents) ·
+[Running in production](#running-in-production) · [Performance](#performance) ·
+[Limitations](#limitations) · [License](#license)
 
 ## Install
 
@@ -33,17 +57,139 @@ await sharp(out.data, { raw: { width: out.width, height: out.height, channels: 4
 npm install @auxiox/psd-native
 ```
 
-The package carries prebuilt binaries, so installing it never compiles C++. Node.js 24 or later
-(Node-API 9; one binary works on every later Node version).
+Requires **Node.js 24 or later** on one of these platforms. The package carries prebuilt binaries
+(Node-API 9, so one binary serves every later Node version); installing never compiles anything.
 
-## Platforms
-
-| Platform | Binary | Notes |
+| Platform | Supported | Requirements |
 | --- | --- | --- |
-| macOS 15 or later, Apple Silicon (`darwin-arm64`) | included | For development. Built and tested on GitHub's `macos-15` runner. |
-| Linux x64, glibc (`linux-x64`) | included | Production. Built in `node:24-bookworm`; needs glibc 2.35 or newer (Debian 12+, Ubuntu 22.04+) and **a CPU with AVX2** (Intel Haswell / AMD Excavator, 2013 or later). |
-| Linux arm64 | not built | Possible later (the Dockerfile takes `--build-arg PSD_PLATFORM=linux/arm64`), untested. |
-| Alpine / musl, Windows, Intel Macs | not supported | |
+| macOS, Apple Silicon (`darwin-arm64`) | ✅ | macOS 15 or later |
+| Linux x64, glibc (`linux-x64`) | ✅ | glibc 2.35 or later (Debian 12+, Ubuntu 22.04+) and a CPU with AVX2 (Intel Haswell / AMD Excavator, 2013 or later) |
+| Linux arm64, Alpine (musl), Intel Macs | ❌ | Installs, but importing throws an error that names the supported platforms |
+| Windows | ❌ | npm refuses to install it |
+
+## Examples
+
+The examples use [sharp](https://sharp.pixelplumbing.com) to encode the RGBA pixels; any encoder
+that takes raw RGBA works.
+
+```ts
+import sharp from 'sharp'
+
+/** Encode a render's pixels; the format follows the file extension. */
+const save = (image: { data: Buffer; width: number; height: number }, file: string) =>
+  sharp(image.data, { raw: { width: image.width, height: image.height, channels: 4 } }).toFile(file)
+```
+
+### Export a PSD as PNG, WebP or JPEG
+
+Render with no `slots` to composite the document as it is.
+
+```ts
+const image = await render({ templatePath: 'artwork.psb', slots: {} })
+await save(image, 'artwork.webp')
+```
+
+### Make a thumbnail
+
+```ts
+const image = await render({ templatePath: 'artwork.psd', slots: {} })
+await sharp(image.data, { raw: { width: image.width, height: image.height, channels: 4 } })
+  .resize({ width: 400, height: 400, fit: 'inside' })
+  .jpeg({ quality: 80 })
+  .toFile('artwork-thumb.jpg')
+```
+
+### Inspect a document
+
+```ts
+const info = await inspect('layout.psd')
+console.log(`${info.width}×${info.height}, ${info.bitDepth}-bit`)
+for (const slot of info.slots) console.log(`replaceable: ${slot.name} (${slot.width}×${slot.height})`)
+for (const w of info.warnings) console.log(`${w.layerPath}: ${w.message}`)
+```
+
+### Leave layers out
+
+`hideLayers` takes layer paths (group names and the layer name, joined with `/`).
+
+```ts
+// The same document with and without its watermark and background.
+await save(await render({ templatePath: 'cover.psd', slots: {} }), 'cover-proof.png')
+await save(await render({ templatePath: 'cover.psd', slots: {}, hideLayers: ['Watermark', 'Background'] }), 'cover-clean.png')
+```
+
+### Replace a smart object's image
+
+Name the smart object `@design` in Photoshop (see [Preparing documents](#preparing-documents)); its
+slot is then called `default`.
+
+```ts
+// A framed-photo layout: put a new photo in the frame, keeping its perspective.
+const image = await render({
+  templatePath: 'frame-on-wall.psd',
+  slots: { default: { artworkPath: 'photos/beach.jpg' } },
+})
+await save(image, 'beach-on-wall.png')
+```
+
+### Fill several smart objects at once
+
+Smart objects named `@design:front` and `@design:back` are the slots `front` and `back`.
+
+```ts
+const image = await render({
+  templatePath: 'book-cover.psd',
+  slots: {
+    front: { artworkPath: 'covers/front.png' },
+    back: { artworkPath: 'covers/back.png', fit: 'contain', background: [255, 255, 255, 255] },
+  },
+})
+```
+
+### Generate product mockups in bulk
+
+One template, many designs: here a t-shirt template rendered with every image in a folder, at most
+two at a time.
+
+```ts
+import { readdir } from 'node:fs/promises'
+
+const designs = (await readdir('designs')).filter((f) => /\.(png|jpe?g|webp)$/i.test(f))
+const queue = [...designs]
+
+async function worker() {
+  for (let file = queue.shift(); file; file = queue.shift()) {
+    const mockup = await render({
+      templatePath: 'templates/tshirt.psd',
+      slots: { default: { artworkPath: `designs/${file}` } },
+    })
+    await sharp(mockup.data, { raw: { width: mockup.width, height: mockup.height, channels: 4 } })
+      .resize({ width: 2000, height: 2000, fit: 'inside' })
+      .webp({ quality: 85 })
+      .toFile(`mockups/${file.replace(/\.\w+$/, '.webp')}`)
+  }
+}
+
+await Promise.all([worker(), worker()])
+```
+
+### Handle bad files
+
+```ts
+import { PsdError } from '@auxiox/psd-native'
+
+async function preview(path: string) {
+  try {
+    return { image: await render({ templatePath: path, slots: {} }) }
+  } catch (err) {
+    if (err instanceof PsdError && err.code !== 'internal') {
+      // A problem with this file (not a PSD, CMYK, too large, ...): retrying won't help.
+      return { error: err.code, message: err.message }
+    }
+    throw err
+  }
+}
+```
 
 ## API
 
@@ -51,338 +197,243 @@ The package carries prebuilt binaries, so installing it never compiles C++. Node
 import { inspect, render, version, PsdError } from '@auxiox/psd-native'
 ```
 
-All three functions are safe to call from any number of places at once. `inspect` and `render` run
-on libuv's thread pool and never block the event loop.
+`inspect` and `render` can be called concurrently from anywhere; each runs on libuv's thread pool.
 
-### `inspect(templatePath, opts?)`
+### `inspect(templatePath, options?)`
 
-Reads a template's size, its `@design` slots and anything it can't draw faithfully. Use it when a
-template is uploaded, to validate it and show the warnings to whoever made it.
+Reads a document's size, its replaceable smart objects and the features it uses that won't render
+exactly like Photoshop, without compositing anything.
 
 ```ts
-const info = await inspect('/cache/templates/tee-front.psd')
+const info = await inspect('layout.psd')
 // {
 //   width: 3000, height: 3000, bitDepth: 8, colorMode: 'rgb',
-//   slots: [{ name: 'default', layerPath: 'Shirt/@design', width: 1800, height: 2400 }],
+//   slots: [{ name: 'default', layerPath: 'Frame/@design', width: 1800, height: 2400 }],
 //   warnings: [{ code: 'layer_effects_ignored', layerPath: 'Logo', message: 'Layer effects (shadows, strokes, overlays...) aren\'t drawn.' }],
 // }
 ```
 
-A template with no `@design` layer is not an error for `inspect` (`slots` is empty); `render`
-rejects it.
+`slots[].width` and `height` are the size of the smart object's own canvas: the shape an image
+should have to fill it.
 
-### `render(request, opts?)`
+### `render(request, options?)`
 
 ```ts
 const out = await render({
-  templatePath: '/cache/templates/mug.psb',
+  templatePath: 'book-cover.psd',
   slots: {
-    front: { artworkPath: '/tmp/art.png' },                                    // fit: 'cover'
-    back: { artworkPath: '/tmp/logo.webp', fit: 'contain', background: [255, 255, 255, 255] },
+    front: { artworkPath: 'covers/front.png' },                                   // fit: 'cover'
+    back: { artworkPath: 'covers/back.webp', fit: 'contain', background: [255, 255, 255, 255] },
   },
-  hideLayers: ['Props/Spoon'],   // extra layers to leave out, by path
+  hideLayers: ['Guides/Bleed'],
 })
-// out: { width, height, channels: 4, data: Buffer, warnings, timings: { loadMs, replaceMs, compositeMs } }
+// { width, height, channels: 4, data: Buffer, warnings, timings: { loadMs, replaceMs, compositeMs } }
 ```
 
-- **`slots`** is keyed by slot name: `default` for a layer named exactly `@design`, otherwise the
-  part after `@design:`. Slots the request doesn't name keep what the template has in them. A name
-  the template doesn't have rejects with `slot_not_found`.
-- **Artwork** is PNG, JPEG or WebP. It is fitted to the smart object's own canvas (the size you see
-  when you open the smart object in Photoshop), then placed with the template's transform and warp:
-  - `cover` (default): fill the canvas, keep the aspect ratio, crop the overflow, centred.
-  - `contain`: fit inside, keep the aspect ratio, fill the rest with `background` (RGBA 0–255,
-    default transparent).
+- **`templatePath`**: the PSD or PSB file.
+- **`slots`** maps slot names to images; `{}` renders the document as it is. A slot is a smart
+  object named `@design` (slot `default`) or `@design:<name>` (slot `<name>`). Slots the request
+  leaves out keep what the document has in them. Naming a slot the document doesn't have rejects
+  with `slot_not_found`, or `no_design_slot` if it has none at all.
+- **`artworkPath`**: a PNG, JPEG or WebP file. The image is fitted to the smart object's canvas,
+  then placed with the smart object's transform and warp. `fit` says how:
+  - `cover` (default): fill the canvas, keep the aspect ratio, crop the overflow (centered);
+  - `contain`: fit inside the canvas, keep the aspect ratio, fill the rest with `background`
+    (RGBA, 0–255; default transparent);
   - `stretch`: fill the canvas exactly, ignoring the aspect ratio.
-- **`data`** is 8-bit RGBA, sRGB, straight (not premultiplied) alpha, `width × height × 4` bytes. It
-  is the native buffer itself, not a copy; it is freed when the Buffer is garbage collected.
-- **`warnings`** are the same kind as `inspect`'s.
+- **`hideLayers`**: layer paths to leave out of this render.
+
+The result:
+
+- **`data`** is 8-bit RGBA, sRGB, straight (not premultiplied) alpha, `width × height × 4` bytes,
+  row by row from the top left. It is the native buffer itself, not a copy, freed when the Buffer
+  is garbage collected. Because it is memory owned by the addon, it can't be transferred to another
+  thread (`postMessage(data.buffer, [data.buffer])` throws); post it without the transfer list to
+  copy it.
+- **`warnings`** are the same as `inspect`'s.
+- **`timings`** is how long loading the document, replacing the smart objects and compositing
+  took, in milliseconds.
 
 ### `version()`
 
-`{ addon: '0.1.0', photoshopApi: '0.9.1', napi: 9 }`: this package, the PhotoshopAPI release it was
-built with, and the Node-API version the binary needs.
+```ts
+version() // { addon: '0.1.0', photoshopApi: '0.9.1', napi: 9 }
+```
 
-### Limits
+This package's version, the PhotoshopAPI release it was built with, and the Node-API version it
+needs.
 
-Both functions take `{ maxBytes, maxEdge }`, checked from file headers before any pixel data is
-decoded. Defaults: **500 MB** file size and **10,000 px** for any template or artwork edge. Larger
-files reject with `too_large`. Big Photoshop documents can pass 500 MB (6000×4000 mockups with
-several smart objects are 750–950 MB): raise `maxBytes` for templates you trust.
+### Options
 
-### Errors
+`inspect` and `render` both take `{ maxBytes, maxEdge }`. They are checked against the file headers
+before any pixel data is decoded, for the document and for every image placed in it:
 
-Rejections are `PsdError`s with a `code` and, when a layer is to blame, its `layerPath`. Bad
-arguments (wrong types, empty paths, unknown fit) throw `TypeError` before any native code runs.
+| Option | Default | Rejects with `too_large` |
+| --- | --- | --- |
+| `maxBytes` | 500 MiB | a file larger than this |
+| `maxEdge` | 10,000 px | an image wider or taller than this |
+
+Inside a document, layers and masks are only drawn where they fall on the canvas, and a smart
+object you replace is held to `maxEdge` too. The limits don't cap the memory PhotoshopAPI uses
+while it reads a document's layers, though: a small, highly compressed file can declare very large
+ones. Render files from users in a worker with a memory limit (see
+[Running in production](#running-in-production)).
+
+Large Photoshop documents can exceed 500 MiB (a 6000 × 4000 document with several smart objects is
+often 750–950 MB). Raise `maxBytes` for files you trust:
+
+```ts
+await render(request, { maxBytes: 2 * 1024 ** 3 })
+```
+
+## Errors
+
+Failures reject with a `PsdError` that has a `code` and, when one layer is to blame, its
+`layerPath`. Invalid arguments (wrong types, empty paths, an unknown `fit`) reject with a
+`TypeError` before any native code runs.
 
 | `code` | Meaning |
 | --- | --- |
-| `file_not_found` | The template or artwork path doesn't exist. |
-| `not_a_psd` | The template isn't a PSD or PSB file. |
-| `unsupported_color_mode` | Not RGB (CMYK, grayscale, indexed, Lab...), or not 8, 16 or 32 bits per channel. |
-| `too_large` | Over `maxBytes` / `maxEdge`, or the machine ran out of memory. |
-| `no_design_slot` | `render`: the template has no `@design` smart object. |
-| `slot_not_found` | `render`: the request names a slot the template doesn't have. |
-| `artwork_invalid` | The artwork can't be decoded (not PNG/JPEG/WebP, truncated, empty). |
+| `file_not_found` | The document or an image file doesn't exist. |
+| `not_a_psd` | The document isn't a PSD or PSB file. |
+| `unsupported_color_mode` | The document isn't RGB (CMYK, grayscale, indexed, Lab, ...), or isn't 8, 16 or 32 bits per channel. |
+| `too_large` | Over `maxBytes` or `maxEdge`, or the machine ran out of memory. |
+| `no_design_slot` | `render` was asked to fill slots, but the document has no `@design` smart object; or the document has no layers at all (see [Limitations](#limitations)). |
+| `slot_not_found` | `render` was asked to fill a slot the document doesn't have. |
+| `artwork_invalid` | An image file can't be decoded (not PNG, JPEG or WebP; truncated; empty). |
 | `smart_object_linked` | A `@design` smart object links to an external file; it must be embedded. |
-| `internal` | Anything else, including templates PhotoshopAPI can't parse ("Couldn't parse the template: ..."). |
+| `internal` | Anything else, including documents PhotoshopAPI can't parse ("Couldn't parse the template: ..."). |
 
-```ts
-try {
-  await render(request)
-} catch (err) {
-  if (err instanceof PsdError && err.code === 'slot_not_found') { /* tell the user */ }
-  throw err
-}
-```
+## Warnings
 
-### Warnings
+Features a document uses that aren't rendered the way Photoshop would. `inspect` and `render` both
+report them; each has a `message` in plain language that's safe to show to end users.
 
 | `code` | What happens |
 | --- | --- |
-| `layer_effects_ignored` | Drop shadows, strokes, glows, overlays... aren't drawn. |
-| `adjustment_layer_skipped` | Adjustment layers (curves, levels, hue/saturation...) aren't applied. Fill layers are drawn when Photoshop stored their pixels. |
-| `text_layer_rasterized` | Text is drawn as Photoshop last saved it; fonts aren't rendered, so the text can't be changed here. |
-| `blend_mode_unsupported` | The layer is drawn with the normal blend mode (only *dissolve* is affected). |
-| `group_options_ignored` | Never emitted: group opacity, masks and blend modes are supported. Kept for the API. |
+| `layer_effects_ignored` | Drop shadows, strokes, glows, overlays, ... aren't drawn. |
+| `adjustment_layer_skipped` | Adjustment layers (curves, levels, hue/saturation, ...) aren't applied; layers clipped to one are still drawn, inside its mask. Fill layers are drawn when Photoshop stored their pixels. |
+| `text_layer_rasterized` | Text is drawn as Photoshop last saved it; fonts aren't rendered, so the text can't be changed. |
+| `blend_mode_unsupported` | The layer is drawn with the normal blend mode instead (only *dissolve*). |
+| `group_options_ignored` | Not currently emitted: group opacity, masks and blend modes are all supported. |
 
-Each warning has a `message` in plain language, safe to show to a store owner.
+## Preparing documents
 
-## Template authoring rules
+Any layered PSD or PSB renders as it is. To make parts of it replaceable or optional:
 
-- **Name the replaceable smart object `@design`.** For several on one template, name them
-  `@design:front`, `@design:back`, ... The smart object must be **embedded** ("Convert to Smart
-  Object" or Place Embedded), not linked.
-- **Size the smart object's canvas to the artwork's shape.** Artwork is fitted to that canvas
-  (`cover` / `contain` / `stretch`) and then follows the smart object's transform: scale, rotation,
-  perspective and warps (including custom warps) are all rendered.
-- **`@hide` layers are never drawn.** Any layer or group whose name starts with `@hide` (guides,
-  notes, the placeholder's label) is left out. `hideLayers` in the request does the same per render.
-- **RGB documents only**, 8, 16 or 32 bits per channel, PSD or PSB.
-- **Supported:** pixel and vector masks (with feather and density), clipping masks, layer and fill
-  opacity, groups (pass-through and isolated, with their opacity, masks and blend modes), artboards,
-  every blend mode except dissolve, shape and fill layers, text as last saved.
-- **Not supported** (reported as warnings, see above): layer effects, adjustment layers, re-rendering
-  text, the dissolve blend mode. To keep their look, rasterise or merge them into pixel layers before
-  uploading the template: for example a shadow as its own multiply layer.
-- **Check every new template with `inspect()`** and look at its warnings and slots before using it.
+- **Name a replaceable smart object `@design`**, or `@design:front`, `@design:back`, ... for several
+  in one document. The smart object must be **embedded** (Convert to Smart Object, or Place
+  Embedded), not linked.
+- **Give the smart object's canvas the shape of the images that will go in it.** Images are fitted
+  to that canvas (`cover`, `contain` or `stretch`), then follow the smart object's transform: scale,
+  rotation, perspective and warps, including custom warps.
+- **Name layers `@hide...` to keep them out of every render**: guides, notes, a placeholder's label.
+  Any layer or group whose name starts with `@hide` is skipped.
+- **Flatten what isn't supported** (see [Limitations](#limitations)): to keep the look of a layer
+  effect or an adjustment layer, rasterize or merge it into a pixel layer, for example a shadow as
+  its own layer in multiply mode.
+- **Check new documents with `inspect()`**: its slots and warnings show what will be replaced and
+  what won't look exactly like Photoshop.
 
-Results were measured against the composites Photoshop stores in its files (golden tests, see
-`docs/photoshopapi-notes.md` for the details and the known differences).
+## Running in production
 
-## Trying templates from the command line
-
-`tools/render-cli.ts` renders one mockup from a checkout of this repository (after `npm run build`;
-it isn't part of the package). Use it to check a template before it goes live, or to script
-renders:
-
-```sh
-node tools/render-cli.ts tee-front.psd art.png out.webp            # the template's only slot
-node tools/render-cli.ts two-slots.psb front=a.png back=b.jpg out.png --fit contain
-node tools/render-cli.ts tee-front.psd art.png out.jpg --max-size 2000 --quality 85
-node tools/render-cli.ts tee-front.psd --inspect                   # size, slots, warnings
-```
-
-The output format follows the extension (`.webp`, `.png`, `.jpg`, `.avif`, `.tiff`; JPEG turns
-transparency white). It prints the size and where the time went, plus any template warnings:
-
-```
-out.webp: 2000×1600 webp, 228 KB | load 10 ms, replace 329 ms, composite 21 ms, encode 132 ms | 562 ms since the process started
-```
-
-Other options: `--hide <layerPath>` (repeatable), `--max-edge`/`--max-bytes` (the limits; artwork
-over 10,000 px a side needs `--max-edge`), `--json` for a machine-readable result. Exit code 1 means
-the render or the output failed (`error <code>: ...` when the template or artwork was rejected), 2
-bad arguments. `--help` lists everything.
-
-## Threads, memory and the worker process
-
-- **Run it in the queue worker process, never in the HTTP server process** (see [Crashes](#crashes)).
-- `render` and `inspect` run on **libuv's thread pool**: 4 threads by default, shared with `fs`,
-  `crypto`, `zlib`, DNS lookups and sharp. A render holds one pool thread for its whole duration
-  (tenths of a second to seconds), so set the pool size in the worker's environment (it is read when
-  the process starts) and cap how many renders run at once in the queue:
-
-  ```sh
-  UV_THREADPOOL_SIZE=8 node build/bin/worker.js   # queue concurrency: start at 2
-  ```
-
-- Inside a render PhotoshopAPI uses more threads: on macOS its parallel loops use every core
-  (Grand Central Dispatch); on Linux they run on the render's own thread, plus c-blosc2's
-  compression threads. More concurrent renders than cores doesn't help: on a Mac, 20 renders at
-  once finished sooner with the pool at 4 threads than at 8.
-- **Memory** grows with the template: the canvas alone is width × height × 16 bytes (float RGBA;
-  a 6000×4000 template needs 384 MB for it), plus the layers and smart objects being drawn. Artwork
-  is decoded in strips, so its size barely matters (WebP and EXIF-rotated JPEGs are decoded whole).
-  A 1200×1600 poster render peaks around 190 MB in total; over 200 renders in a row nothing
-  accumulates (Linux RSS +30–60 MB; macOS physical footprint flat). On Linux the addon hands freed
-  memory back to the OS after every render (`malloc_trim`), because glibc would otherwise keep
-  image-sized buffers. On macOS, watch the footprint (Activity Monitor's "Memory") rather than
-  RSS: RSS also counts freed pages the system hasn't reclaimed yet.
-
-## Crashes
+### Render in a worker process
 
 A crash (segmentation fault) inside PhotoshopAPI or an image decoder can't be caught: it takes the
-whole Node process down. The addon is tested against damaged and truncated files (fuzzing under
-AddressSanitizer found two such crashes, both fixed) and turns everything it can into a
-`PsdError`, but it can't promise that for every file a user uploads. So:
+whole Node process down. The addon has been tested against damaged and truncated files (fuzzing
+under AddressSanitizer found two such crashes, both fixed) and turns every problem it can detect
+into a `PsdError`, but no parser of a format as large as PSD can promise that for every file. So
+when you render files from users:
 
-- run renders in a worker process that the queue (or a process manager) restarts when it dies;
-- treat a job whose worker died as failed for that template, and don't retry it forever.
+- render in a queue worker or child process, **not in your HTTP server process**, and have the
+  queue or a process manager restart it when it dies;
+- if your job module is also imported by the web process (to dispatch jobs, for example), import
+  `@auxiox/psd-native` lazily inside the job's handler, so only the worker loads it;
+- treat a job whose worker died as failed for that file, and don't retry it forever.
 
-## In an Adonis queue job
+Worker threads (`worker_threads`, Piscina) work too, and can be terminated mid-render; they share
+the process, though, so a crash still takes everything down.
 
-`examples/adonis-job.ts` is a complete job for [`@adonisjs/queue`](https://docs.adonisjs.com/guides/digging-deeper/queues)
-(AdonisJS 7.6+; the package is experimental, so pin its version) that renders a mockup and uploads
-it as WebP with [Drive](https://docs.adonisjs.com/guides/digging-deeper/drive). It goes in the app
-as `app/jobs/render_mockup.ts`, with `examples/mockup-renderer.ts` (render + WebP encode, no Adonis)
-as `app/services/mockup_renderer.ts`.
+### Retries
 
-```ts
-await RenderMockup.dispatch({
-  templateKey: 'templates/tee-front.psd',   // Drive keys
-  artworkKey: 'uploads/art-123.png',
-  outputKey: 'mockups/123/tee-front.webp',
-})
-```
+A `PsdError` with any code other than `internal` fails the same way every time: report it instead
+of retrying. Retry `internal` errors and your own storage or network errors.
 
-```sh
-UV_THREADPOOL_SIZE=8 node ace queue:work --queue=mockups --concurrency=2
-```
+### Threads and concurrency
 
-What it does, and why:
-
-- **psd-native is imported inside `execute()`**, not at the top of the file. Dispatching imports the
-  job file in the HTTP process, which must never load the addon ([Crashes](#crashes)).
-- **Templates are kept on local disk** between jobs (`render()` reads files), named by the
-  storage key and its etag, so a template replaced in storage is fetched again. Downloads land in a
-  temporary file that is renamed into place, so parallel jobs never read half a template. Old copies
-  stay: clear the folder (`MOCKUP_TEMPLATE_CACHE`, default under the OS temp dir) on deploy.
-- **Template and artwork problems are not retried**: a `PsdError` other than `internal` fails the
-  same way every time, so the job logs it and finishes (that is where to mark the mockup as failed
-  and show the store owner `error.code`). Storage, network and `internal` errors are thrown, and the
-  queue retries them (`maxRetries: 2`).
-- Output: WebP, quality 88, at most 2000 px a side.
-
-## Production Docker image
-
-Use a Debian-based image, `node:24-bookworm-slim` or newer. **No extra packages are needed**: the
-binary only links glibc, libstdc++ and libgcc (image libraries are built in). Checked by rendering
-in a bare `node:24-bookworm-slim`. Set `UV_THREADPOOL_SIZE` there, and give the container memory for
-the largest template you accept.
-
-## Building from source
-
-Needed: Xcode Command Line Tools (macOS) or GCC 12+ (Linux), CMake ≥ 3.20, Ninja, Node.js 24,
-pkg-config, autoconf, automake, libtool (some vcpkg ports use them).
+`render` and `inspect` run on **libuv's thread pool**: 4 threads by default, shared with `fs`,
+`crypto`, `zlib`, DNS lookups and sharp. A render holds one pool thread for its whole duration
+(tenths of a second to seconds), so give the process a bigger pool and limit how many renders run
+at once:
 
 ```sh
-git clone --recurse-submodules <repo>     # or: git submodule update --init --recursive
-npm ci
-npm run build          # cmake-js (C++ → build/Release/psd_native.node) + tsc (lib/ → dist/)
+UV_THREADPOOL_SIZE=8 node worker.js   # read at startup; start with 2 concurrent renders
 ```
 
-PhotoshopAPI's own dependencies (OpenImageIO, fmt, ...) come from the vcpkg checkout inside its
-submodule, driven by this repo's `vcpkg.json`; the first build compiles them (about 1.5 minutes on
-an M5 Pro; cached afterwards in `~/.cache/vcpkg`). The local patches in `patches/` are applied to
-the submodule automatically at configure time (`patches/README.md`).
+PhotoshopAPI parallelizes inside a render too: on macOS across every core, on Linux on the render's
+own thread plus compression threads. Running more renders at once than you have cores doesn't make
+them finish sooner.
 
-In development `node-gyp-build` loads `build/Release/psd_native.node` before `prebuilds/`. Don't
-mount a checkout that has a macOS build into a Linux container: Linux would pick up the Mac binary.
+### Memory
 
-## Tests
+Memory grows with the document. The canvas alone takes width × height × 16 bytes (float RGBA: a
+6000 × 4000 document needs 384 MB for it), plus the layers and smart objects being drawn. Images
+placed in smart objects are decoded in strips, so their size barely matters (WebP and EXIF-rotated
+JPEGs are decoded whole). A 1200 × 1600 document peaks at about 190 MB for the whole process.
+Nothing accumulates across renders: memory levels off after the first few dozen, tested with
+hundreds of renders in a row. On Linux the addon returns freed memory to the system after every
+render (`malloc_trim`). On macOS, judge memory by the physical footprint (Activity Monitor's
+"Memory" column) rather than RSS, which also counts freed pages the system hasn't reclaimed yet.
 
-```sh
-npm test                   # unit tests (with the CLI and the Adonis example's renderer), golden tests, then the stress tests
-build/psd_core_tests       # C++ core tests (blending, fitting, warps, error mapping)
-npm run typecheck
-tools/sanitize.sh          # macOS: AddressSanitizer + UBSan over the core, the corpus and npm test
-docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in node:24-bookworm
-```
+For files from users, give the worker a memory limit (a container limit, for example) so that a
+file asking for more memory than you planned for stops that worker, not the machine.
 
-- **Golden tests** compare renders with what Photoshop produced: the composites Photoshop stored in
-  PhotoshopAPI's test files (`test/golden/corpus.test.ts`), and the cases in
-  `test/fixtures/fixtures.json` once their files are added (`test/fixtures/README.md`; skipped
-  until then). Up to 0.5% of pixels may differ, 1.5% for warps. When a comparison fails, the render
-  and a diff image are written to `test/output/golden/`.
-- **Stress tests** (`test/stress/`): 20 renders at once must all match their sequential results
-  while a 10 ms timer keeps firing (longest gap under 50 ms), and 200 renders in a row must stay
-  within 150 MB of where they started: RSS on Linux, the physical footprint on macOS.
-- Most test templates are generated at test time from PhotoshopAPI's test files
-  (`test/helpers/fixtures.ts`), so the suite needs nothing outside the repo.
+### Docker
 
-## CI and releases
+Use a Debian-based image such as `node:24-bookworm-slim`. No extra packages are needed: the binary
+only links glibc, libstdc++ and libgcc, and the image libraries are built in.
 
-`.github/workflows/prebuild.yml`, on every pull request and every push to `main` (the runs on
-`main` fill the caches that pull requests start from):
+### Keep documents on local disk
 
-- `darwin-arm64` on `macos-15`: build, core tests, `npm test`, prebuild.
-- `linux-x64` on `ubuntu-24.04`: `docker/Dockerfile.build` (build and every test inside
-  `node:24-bookworm`), exporting the prebuild.
-- Both check that `THIRD_PARTY_NOTICES.md` lists every vcpkg library they built
-  (`tools/third-party-notices.mjs --check`).
-- `package`: puts both prebuilds next to `dist/`, checks the package holds exactly `dist/`, the
-  two binaries, `LICENSE` and `THIRD_PARTY_NOTICES.md` (`tools/check-pack.mjs`), loads the Linux
-  binary from that layout and uploads the `.tgz`.
+`render` reads files. If your documents live in object storage, keep a local copy between jobs
+(keyed by the object's ETag, so a replaced document is fetched again) and download to a temporary
+file that you rename into place, so concurrent jobs never read half a file.
 
-The package is published to npmjs.com as `@auxiox/psd-native` (public, MIT). To release: bump
-`version` in `package.json`, merge, then tag `v<version>` on `main` and push the tag. The same
-workflow runs, and the `package` job publishes the `.tgz` it checked. It publishes through npm's
-**trusted publishing**: npm accepts the job's GitHub OIDC token, so there is no npm token in the
-repository. That needs a trusted publisher on the package's settings page on npmjs.com (GitHub
-Actions; user `ayhamthemayhem`, repository `psd-native`, workflow `prebuild.yml`), or
-`npm trust github @auxiox/psd-native --repo ayhamthemayhem/psd-native --file prebuild.yml`.
+## Performance
 
-Trusted publishing only works for a package that already exists, so the first version (0.1.0) is
-published by hand, from the `.tgz` the `package` job built on `main`:
+Measured on an Apple M5 Pro: a landscape frame mockup with a 9,600 × 6,800 px JPEG placed in its
+smart object, encoded to a 2000 px WebP with sharp.
 
-```sh
-gh run download <run id> -n package          # auxiox-psd-native-0.1.0.tgz
-npm login                                     # an npm account that is a member of the auxiox org
-npm publish ./auxiox-psd-native-0.1.0.tgz     # public: package.json's publishConfig.access
-```
+| Step | Time |
+| --- | --- |
+| Load the document | 10 ms |
+| Decode, fit and place the image in the smart object | 329 ms |
+| Composite the document | 21 ms |
+| Encode the WebP (sharp) | 132 ms |
 
-The repository is private, so npm adds no provenance statement to the published versions.
+Twenty concurrent renders kept the event loop responsive: the longest gap between 10 ms timer ticks
+stayed around 12 ms.
 
-## Updating PhotoshopAPI
+## Limitations
 
-The submodule is pinned to a release (`deps/PhotoshopAPI`, currently 0.9.1) and patched at build
-time. To move to a new release:
+- **Not rendered:** layer effects (shadows, strokes, glows, overlays), adjustment layers, the
+  dissolve blend mode. `inspect` reports each as a warning.
+- **Text** is drawn as Photoshop last saved it; it can't be edited or re-rendered.
+- **Documents with no layers at all**, only a flattened image, aren't supported yet: `inspect` and
+  `render` reject them with `no_design_slot`.
+- **Smart objects** to replace must be embedded, not linked.
+- **Color:** RGB documents only; the output is 8-bit sRGB.
+- **Read-only:** the library renders documents; it doesn't write PSD files.
+- **Platforms:** macOS on Apple Silicon and Linux x64 with glibc (see [Install](#install)).
 
-1. **Bump the commit.**
-   `git -C deps/PhotoshopAPI checkout -- . && git -C deps/PhotoshopAPI fetch --tags && git -C deps/PhotoshopAPI checkout <tag> && git submodule update --init --recursive`
-   (the first command drops the applied patches).
-2. **Re-apply the patches.** `git -C deps/PhotoshopAPI apply --check ../../patches/<patch>` in order.
-   Drop the ones the release fixed, refresh the rest, and update `patches/README.md`.
-3. **Sync the dependencies** with the submodule's `vcpkg.json`: the same dependencies in ours
-   (plus `openimageio[webp]`), and its overrides as pinned ports in `cmake/vcpkg-ports/` (keeping
-   fmt 11.2.0 unless the new pin compiles). Regenerate them with `tools/vcpkg-ports.sh`; see
-   `cmake/vcpkg-ports/README.md`.
-4. **Rebuild from scratch and run every test:** `rm -rf build && npm run build`,
-   `build/psd_core_tests`, `npm test` (the golden tests are the gate), `tools/sanitize.sh`, and the
-   Linux build. A golden test that newly fails means the release changed rendering: find out why
-   before accepting it.
-5. **Update `docs/photoshopapi-notes.md`**: the confirmed API names, the quirks the core works around
-   (some may be fixed upstream), build facts.
-6. **Regenerate `THIRD_PARTY_NOTICES.md`** with `tools/third-party-notices.mjs` (how to get the Linux
-   build's licence files is in the comment at its top). CI fails when a library it builds is missing
-   from it.
-7. Commit the submodule pointer, patches, `vcpkg.json`, the pinned ports, notes and notices together.
+## License
 
-## Licences
+[MIT](LICENSE) © Ayham Kteash.
 
-MIT (`LICENSE`). The prebuilt binaries contain, statically linked:
-[PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) (BSD-3-Clause) with compressed-image,
-c-blosc2, nlohmann/json, simdutf and mio; node-addon-api; and from vcpkg OpenImageIO (Apache-2.0),
-OpenColorIO, OpenEXR, Imath, OpenJPH, libtiff, libjpeg-turbo, libpng, libwebp, zlib, bzip2,
-liblzma, zstd, minizip-ng, expat, yaml-cpp, pystring, robin-map, fmt, Eigen (MPL-2.0, unmodified),
-libdeflate and stduuid, plus OpenSSL (Apache-2.0) in the Linux binary and sse2neon in the macOS
-one. Each is under its own permissive licence; their notices are in `THIRD_PARTY_NOTICES.md`,
-which ships in the package. Anyone redistributing the binaries must keep that file with them.
+The prebuilt binaries include [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) (BSD-3-Clause)
+and the open-source libraries it builds on, among them OpenImageIO, OpenEXR, libtiff,
+libjpeg-turbo, libpng, libwebp, zlib and zstd. Their licenses and copyright notices are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which ships with the package; keep it with the
+binaries if you redistribute them.
 
-## More
-
-- `docs/photoshopapi-notes.md`: everything confirmed about PhotoshopAPI, the build, the quirks the
-  core works around and how they were measured.
-- `docs/api-changes.md`: proposed changes to the public API (not made).
-- `docs/blockers.md`: open problems.
+Built on [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) by Emil Dohne.

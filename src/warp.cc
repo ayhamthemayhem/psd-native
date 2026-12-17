@@ -200,7 +200,8 @@ LayerPixels render_warp(const ImageF& content, const WarpMesh& mesh, uint32_t ca
           t.v[k] = cj[c] * dv;
         }
         const double area2 = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]);
-        if (std::abs(area2) < 1e-12) continue;
+        // A mesh point can be anything the file holds: skip triangles with an infinite or NaN corner.
+        if (!std::isfinite(area2) || std::abs(area2) < 1e-12) continue;
         t.min_x = std::min({t.x[0], t.x[1], t.x[2]}), t.max_x = std::max({t.x[0], t.x[1], t.x[2]});
         t.min_y = std::min({t.y[0], t.y[1], t.y[2]}), t.max_y = std::max({t.y[0], t.y[1], t.y[2]});
         if (t.max_x < 0 || t.min_x > W || t.max_y < 0 || t.min_y > H) continue;
@@ -238,8 +239,8 @@ LayerPixels render_warp(const ImageF& content, const WarpMesh& mesh, uint32_t ca
   const size_t bands = (H + kBandRows - 1) / kBandRows;
   std::vector<std::vector<uint32_t>> band_tris(bands);
   for (uint32_t k = 0; k < tris.size(); ++k) {
-    const double lo = std::max(0.0, std::floor(tris[k].min_y / kBandRows));
-    const double hi = std::min(double(bands - 1), std::floor(tris[k].max_y / kBandRows));
+    const double lo = std::clamp(std::floor(tris[k].min_y / kBandRows), 0.0, double(bands - 1));
+    const double hi = std::clamp(std::floor(tris[k].max_y / kBandRows), 0.0, double(bands - 1));
     for (size_t b = size_t(lo); b <= size_t(hi) && b < bands; ++b) band_tris[b].push_back(k);
   }
 
@@ -268,11 +269,14 @@ LayerPixels render_warp(const ImageF& content, const WarpMesh& mesh, uint32_t ca
           w0 = ((t.x[1] - px) * (t.y[2] - py) - (t.x[2] - px) * (t.y[1] - py)) * t.inv_area2;
           w1 = ((t.x[2] - px) * (t.y[0] - py) - (t.x[0] - px) * (t.y[2] - py)) * t.inv_area2;
         };
-        // Coverage samples sit at (s + 0.5) / kSamples; visit those in the bounding box.
-        const int64_t kx0 = std::max<int64_t>(0, int64_t(std::ceil(t.min_x * kSamples - 0.5)));
-        const int64_t kx1 = std::min<int64_t>(int64_t(sw) - 1, int64_t(std::floor(t.max_x * kSamples - 0.5)));
-        const int64_t ky0 = std::max<int64_t>(sr0, int64_t(std::ceil(t.min_y * kSamples - 0.5)));
-        const int64_t ky1 = std::min<int64_t>(sr1 - 1, int64_t(std::floor(t.max_y * kSamples - 0.5)));
+        // Coverage samples sit at (s + 0.5) / kSamples; visit those in the bounding box. The box is
+        // first held to just past the canvas, so a far-off corner can't overflow the conversion.
+        const auto on_x = [W](double v) { return std::clamp(v, -1.0, double(W) + 1.0); };
+        const auto on_y = [H](double v) { return std::clamp(v, -1.0, double(H) + 1.0); };
+        const int64_t kx0 = std::max<int64_t>(0, int64_t(std::ceil(on_x(t.min_x) * kSamples - 0.5)));
+        const int64_t kx1 = std::min<int64_t>(int64_t(sw) - 1, int64_t(std::floor(on_x(t.max_x) * kSamples - 0.5)));
+        const int64_t ky0 = std::max<int64_t>(sr0, int64_t(std::ceil(on_y(t.min_y) * kSamples - 0.5)));
+        const int64_t ky1 = std::min<int64_t>(sr1 - 1, int64_t(std::floor(on_y(t.max_y) * kSamples - 0.5)));
         for (int64_t ky = ky0; ky <= ky1; ++ky) {
           const double py = (double(ky) + 0.5) / kSamples;
           const double cy = std::floor(py) + 0.5;

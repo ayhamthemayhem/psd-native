@@ -34,8 +34,9 @@ class PromiseWorker : public Napi::AsyncWorker {
     try {
       Run();
     } catch (...) {
+      // Kept here, not passed to SetError: node-addon-api would then build a Napi::Error before
+      // OnError runs, which can itself throw while the environment is being torn down (below).
       failure_ = std::current_exception();
-      SetError("failed");  // any non-empty text: the real error is failure_
     }
 #if defined(__GLIBC__)
     // Hand the operation's freed memory back to the OS. glibc keeps freed memory in its per-thread
@@ -47,17 +48,32 @@ class PromiseWorker : public Napi::AsyncWorker {
 #endif
   }
 
+  // Settles the promise on the main thread; called for success and failure alike, because Execute
+  // never calls SetError. Nothing may be thrown out of here: node-addon-api would try to throw it
+  // into JS, and when the environment is being torn down (a worker thread terminated, or exiting,
+  // while the operation still ran) that fails too and the exception reaches std::terminate, which
+  // aborts the whole process. In that state nobody can observe the promise any more, so a failure
+  // to settle it is dropped.
   void OnOK() final {
-    try {
-      deferred_.Resolve(Result(Env()));
-    } catch (...) {
-      Reject(std::current_exception());
+    if (!failure_) {
+      try {
+        deferred_.Resolve(Result(Env()));
+        return;
+      } catch (...) {
+        failure_ = std::current_exception();
+      }
     }
+    Reject();
   }
 
-  void OnError(const Napi::Error&) final { Reject(failure_); }
+  void OnError(const Napi::Error&) final { Reject(); }  // not reached: SetError is never called
 
-  void Reject(std::exception_ptr error) { deferred_.Reject(to_js_error(Env(), describe(error)).Value()); }
+  void Reject() {
+    try {
+      deferred_.Reject(to_js_error(Env(), describe(failure_)).Value());
+    } catch (...) {
+    }
+  }
 
   Napi::Promise::Deferred deferred_;
   std::exception_ptr failure_;
