@@ -1,11 +1,12 @@
-// Checks what `npm pack` puts in the package: dist/ and both prebuilds, plus the package.json and
-// README.md npm always adds. Nothing else: no sources, tests, build trees or submodule files.
+// Checks what `npm pack` puts in the package: dist/, both prebuilds and THIRD_PARTY_NOTICES.md (the
+// licences of the libraries in the prebuilds), plus the package.json, README.md and LICENSE npm
+// always adds. Nothing else: no sources, tests, build trees or submodule files.
 //
 //   node tools/check-pack.mjs      (after npm run build:ts, with prebuilds/ filled in)
 import { execFileSync } from 'node:child_process'
 
 const PREBUILDS = ['prebuilds/darwin-arm64/psd_native.node', 'prebuilds/linux-x64/psd_native.node']
-const REQUIRED = ['package.json', 'dist/index.js', 'dist/index.d.ts', ...PREBUILDS]
+const REQUIRED = ['package.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/index.js', 'dist/index.d.ts', ...PREBUILDS]
 const allowed = (path) => path.startsWith('dist/') || REQUIRED.includes(path) || path === 'README.md'
 
 const [pack] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }))

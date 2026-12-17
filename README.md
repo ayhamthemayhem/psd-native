@@ -1,4 +1,4 @@
-# @yourshop/psd-native
+# @auxiox/psd-native
 
 Renders product mockups from Photoshop templates in Node.js. Give it a PSD or PSB with a smart
 object named `@design` and a piece of artwork; it puts the artwork in the smart object (with the
@@ -7,7 +7,7 @@ returns the pixels as RGBA. It is a Node-API addon over the C++ library
 [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) (BSD-3-Clause); no Photoshop needed.
 
 ```ts
-import { render } from '@yourshop/psd-native'
+import { render } from '@auxiox/psd-native'
 import sharp from 'sharp'
 
 const out = await render({
@@ -29,16 +29,8 @@ await sharp(out.data, { raw: { width: out.width, height: out.height, channels: 4
 
 ## Install
 
-The package is published to a private registry. Point the `@yourshop` scope at it in the project's
-`.npmrc` (GitHub Packages shown; the token needs `read:packages`):
-
-```ini
-@yourshop:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NPM_TOKEN}
-```
-
 ```sh
-npm install @yourshop/psd-native
+npm install @auxiox/psd-native
 ```
 
 The package carries prebuilt binaries, so installing it never compiles C++. Node.js 24 or later
@@ -56,7 +48,7 @@ The package carries prebuilt binaries, so installing it never compiles C++. Node
 ## API
 
 ```ts
-import { inspect, render, version, PsdError } from '@yourshop/psd-native'
+import { inspect, render, version, PsdError } from '@auxiox/psd-native'
 ```
 
 All three functions are safe to call from any number of places at once. `inspect` and `render` run
@@ -327,15 +319,30 @@ docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in no
 - `darwin-arm64` on `macos-15`: build, core tests, `npm test`, prebuild.
 - `linux-x64` on `ubuntu-24.04`: `docker/Dockerfile.build` (build and every test inside
   `node:24-bookworm`), exporting the prebuild.
-- `package`: puts both prebuilds next to `dist/`, checks the package holds exactly `dist/` and the
-  two binaries (`tools/check-pack.mjs`), loads the Linux binary from that layout and uploads the
-  `.tgz`.
+- Both check that `THIRD_PARTY_NOTICES.md` lists every vcpkg library they built
+  (`tools/third-party-notices.mjs --check`).
+- `package`: puts both prebuilds next to `dist/`, checks the package holds exactly `dist/`, the
+  two binaries, `LICENSE` and `THIRD_PARTY_NOTICES.md` (`tools/check-pack.mjs`), loads the Linux
+  binary from that layout and uploads the `.tgz`.
 
-To release: bump `version` in `package.json`, merge, then tag `v<version>` and push the tag. The
-same workflow runs and the `package` job publishes. It publishes to GitHub Packages with the job's
-own token unless the repository variable `NPM_REGISTRY_URL` names another registry (then add its
-token as the secret `NPM_TOKEN`). GitHub Packages only accepts a scope that matches the repository's
-owner, so rename `@yourshop` to the owner's name first.
+The package is published to npmjs.com as `@auxiox/psd-native` (public, MIT). To release: bump
+`version` in `package.json`, merge, then tag `v<version>` on `main` and push the tag. The same
+workflow runs, and the `package` job publishes the `.tgz` it checked. It publishes through npm's
+**trusted publishing**: npm accepts the job's GitHub OIDC token, so there is no npm token in the
+repository. That needs a trusted publisher on the package's settings page on npmjs.com (GitHub
+Actions; user `ayhamthemayhem`, repository `psd-native`, workflow `prebuild.yml`), or
+`npm trust github @auxiox/psd-native --repo ayhamthemayhem/psd-native --file prebuild.yml`.
+
+Trusted publishing only works for a package that already exists, so the first version (0.1.0) is
+published by hand, from the `.tgz` the `package` job built on `main`:
+
+```sh
+gh run download <run id> -n package          # auxiox-psd-native-0.1.0.tgz
+npm login                                     # an npm account that is a member of the auxiox org
+npm publish ./auxiox-psd-native-0.1.0.tgz     # public: package.json's publishConfig.access
+```
+
+The repository is private, so npm adds no provenance statement to the published versions.
 
 ## Updating PhotoshopAPI
 
@@ -357,17 +364,21 @@ time. To move to a new release:
    before accepting it.
 5. **Update `docs/photoshopapi-notes.md`**: the confirmed API names, the quirks the core works around
    (some may be fixed upstream), build facts.
-6. Commit the submodule pointer, patches, `vcpkg.json`, the pinned ports and notes together.
+6. **Regenerate `THIRD_PARTY_NOTICES.md`** with `tools/third-party-notices.mjs` (how to get the Linux
+   build's licence files is in the comment at its top). CI fails when a library it builds is missing
+   from it.
+7. Commit the submodule pointer, patches, `vcpkg.json`, the pinned ports, notes and notices together.
 
 ## Licences
 
-This package is private (`UNLICENSED`). The binaries contain, statically linked:
+MIT (`LICENSE`). The prebuilt binaries contain, statically linked:
 [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI) (BSD-3-Clause) with compressed-image,
-c-blosc2, simdutf and mio; and from vcpkg OpenImageIO (Apache-2.0), OpenColorIO, OpenEXR, Imath,
-OpenJPH, libtiff, libjpeg-turbo, libpng, libwebp, zlib, bzip2, liblzma, zstd, minizip-ng, expat,
-yaml-cpp, pystring, robin-map, fmt, Eigen (MPL-2.0), libdeflate and stduuid, each under its own
-permissive licence. Using the package inside the company needs nothing more; anyone distributing
-the binaries outside it must include those libraries' licence notices.
+c-blosc2, nlohmann/json, simdutf and mio; node-addon-api; and from vcpkg OpenImageIO (Apache-2.0),
+OpenColorIO, OpenEXR, Imath, OpenJPH, libtiff, libjpeg-turbo, libpng, libwebp, zlib, bzip2,
+liblzma, zstd, minizip-ng, expat, yaml-cpp, pystring, robin-map, fmt, Eigen (MPL-2.0, unmodified),
+libdeflate and stduuid, plus OpenSSL (Apache-2.0) in the Linux binary and sse2neon in the macOS
+one. Each is under its own permissive licence; their notices are in `THIRD_PARTY_NOTICES.md`,
+which ships in the package. Anyone redistributing the binaries must keep that file with them.
 
 ## More
 

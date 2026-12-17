@@ -2,7 +2,7 @@
 #   Pull requests: build + test both platforms, then check the package contents.
 #   Pushes to main: the same. Caches saved here can be restored by every pull request; a pull
 #                   request's own caches are only visible to that pull request.
-#   Tags v*:       the same, then publish to the private registry.
+#   Tags v*:       the same, then publish to npmjs.com (trusted publishing: no token, see the README).
 name: prebuild
 
 on:
@@ -54,6 +54,8 @@ jobs:
           restore-keys: vcpkg-darwin-arm64-${{ steps.psapi.outputs.sha }}-
       - run: npm ci
       - run: npm run build
+      - name: Licence notices cover every vcpkg port
+        run: node tools/third-party-notices.mjs --check build/vcpkg_installed/arm64-osx-psd/share
       - name: Core tests
         run: build/psd_core_tests
       - run: npm test
@@ -103,17 +105,15 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write
+      # npm trusted publishing: npm exchanges the job's OIDC token for a short-lived publish token.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          # Writes an .npmrc for the @yourshop scope. GitHub Packages unless the repository
-          # variable NPM_REGISTRY_URL names another registry.
-          registry-url: ${{ vars.NPM_REGISTRY_URL || 'https://npm.pkg.github.com' }}
-          scope: '@yourshop'
+          registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: npm run build:ts
       - uses: actions/download-artifact@v4
@@ -135,6 +135,9 @@ jobs:
           path: '*.tgz'
           if-no-files-found: error
       - name: Publish
+        # Publishes the tarball checked above. Needs the package's trusted publisher on npmjs.com
+        # (this repository, workflow prebuild.yml) and npm 11.5.1 or later. The repository is
+        # private, so npm adds no provenance statement.
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           version=$(node -p "require('./package.json').version")
@@ -142,7 +145,6 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} doesn't match package.json version ${version}" >&2
             exit 1
           fi
-          npm publish
-        env:
-          # A token for the registry (secret NPM_TOKEN); GitHub Packages accepts the job's own token.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || secrets.GITHUB_TOKEN }}
+          node -e "const [a, b, c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)" \
+            || { echo "npm $(npm --version) is too old for trusted publishing (needs 11.5.1+)" >&2; exit 1; }
+          npm publish "./auxiox-psd-native-${version}.tgz"

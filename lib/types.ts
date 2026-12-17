@@ -1,4 +1,4 @@
-// Public types of @yourshop/psd-native.
+// Public types of @auxiox/psd-native.
 
 export type FitMode = 'cover' | 'contain' | 'stretch'
 

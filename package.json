@@ -1,7 +1,22 @@
 {
-  "name": "@yourshop/psd-native",
+  "name": "@auxiox/psd-native",
   "version": "0.1.0",
   "description": "Render product mockups from PSD/PSB templates: replace smart objects, composite, return RGBA pixels. Node-API addon over PhotoshopAPI.",
+  "keywords": [
+    "psd",
+    "psb",
+    "photoshop",
+    "mockup",
+    "smart-object",
+    "render",
+    "napi",
+    "addon"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ayhamthemayhem/psd-native.git"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -24,7 +39,8 @@
   ],
   "files": [
     "dist",
-    "prebuilds"
+    "prebuilds",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build:native": "cmake-js compile --CDCMAKE_BUILD_TYPE=Release",
@@ -53,5 +69,8 @@
       9
     ]
   },
-  "license": "UNLICENSED"
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }
