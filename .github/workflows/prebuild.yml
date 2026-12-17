@@ -1,11 +1,14 @@
 # Builds and tests the addon on both platforms, and assembles the npm package.
 #   Pull requests: build + test both platforms, then check the package contents.
+#   Pushes to main: the same. Caches saved here can be restored by every pull request; a pull
+#                   request's own caches are only visible to that pull request.
 #   Tags v*:       the same, then publish to the private registry.
 name: prebuild
 
 on:
   pull_request:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
