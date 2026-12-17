@@ -321,7 +321,8 @@ docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in no
 
 ## CI and releases
 
-`.github/workflows/prebuild.yml`, on every pull request:
+`.github/workflows/prebuild.yml`, on every pull request and every push to `main` (the runs on
+`main` fill the caches that pull requests start from):
 
 - `darwin-arm64` on `macos-15`: build, core tests, `npm test`, prebuild.
 - `linux-x64` on `ubuntu-24.04`: `docker/Dockerfile.build` (build and every test inside
