@@ -403,8 +403,8 @@ pools:
 MALLOC_ARENA_MAX=2 node worker.js   # read at startup; applies to the whole process
 ```
 
-In our tests on 4-core servers this brought growth over 100 renders down from 68–150 MB to under
-10 MB, with renders taking about as long. The addon doesn't set it for you, because it affects
+In our tests on 4-core servers, memory grew by 7–61 MB over 100–200 renders with this setting and by
+68–153 MB without it, with renders taking about as long. The addon doesn't set it for you, because it affects
 everything in the process.
 
 For files from users, give the worker a memory limit (a container limit, for example) so that a
