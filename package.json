@@ -1,6 +1,6 @@
 {
   "name": "@auxiox/psd-native",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Render PSD and PSB files in Node.js without Photoshop: composite layers, replace smart objects, inspect documents, get RGBA pixels. Prebuilt Node-API addon over PhotoshopAPI.",
   "keywords": [
     "psd",

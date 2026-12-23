@@ -264,7 +264,7 @@ The result:
 ### `version()`
 
 ```ts
-version() // { addon: '0.1.0', photoshopApi: '0.9.1', napi: 9 }
+version() // { addon: '0.1.1', photoshopApi: '0.9.1', napi: 9 }
 ```
 
 This package's version, the PhotoshopAPI release it was built with, and the Node-API version it
