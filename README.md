@@ -390,11 +390,22 @@ macOS, compression threads on Linux. So a few renders at once can already keep e
 Memory grows with the document. The canvas alone takes width × height × 16 bytes (float RGBA: a
 6000 × 4000 document needs 384 MB for it), plus the layers and smart objects being drawn. Images
 placed in smart objects are decoded in strips, so their size barely matters (WebP and EXIF-rotated
-JPEGs are decoded whole). A 1200 × 1600 document peaks at about 190 MB for the whole process.
-Nothing accumulates across renders: memory levels off after the first few dozen, tested with
-hundreds of renders in a row. On Linux the addon returns freed memory to the system after every
-render (`malloc_trim`). On macOS, judge memory by the physical footprint (Activity Monitor's
+JPEGs are decoded whole). Rendering a 1200 × 1600 document over and over, the
+whole process peaks at about 190 MB on macOS and 290–375 MB on Linux. Nothing accumulates across
+renders: memory levels off after the first few dozen, tested with hundreds of renders in a row. On macOS, judge memory by the physical footprint (Activity Monitor's
 "Memory" column) rather than RSS, which also counts freed pages the system hasn't reclaimed yet.
+
+On Linux the addon asks glibc to return freed memory after every render (`malloc_trim`), but glibc
+still keeps some for each thread. Where memory is tight, start the process with fewer of these
+pools:
+
+```sh
+MALLOC_ARENA_MAX=2 node worker.js   # read at startup; applies to the whole process
+```
+
+In our tests on 4-core servers, memory grew by 7–61 MB over 100–200 renders with this setting and by
+68–153 MB without it, with renders taking about as long. The addon doesn't set it for you, because it affects
+everything in the process.
 
 For files from users, give the worker a memory limit (a container limit, for example) so that a
 file asking for more memory than you planned for stops that worker, not the machine.

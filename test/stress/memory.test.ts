@@ -2,6 +2,11 @@
 // are freed when JS drops them, and nothing native accumulates. No forced GC: V8 is told about
 // each buffer's size (AdjustExternalMemory) and has to keep up on its own.
 //
+// `npm test` runs this with MALLOC_ARENA_MAX=2 (glibc reads it at startup; macOS ignores it). With
+// glibc's default, freed memory kept in per-thread arenas grew RSS by 93-153 MB on GitHub's 4-core
+// runners with nothing leaked, which hides real leaks and fails at random. Set it when running this
+// file by hand on Linux too. See docs/photoshopapi-notes.md.
+//
 // "Memory" is RSS on Linux and the physical footprint on macOS. macOS counts pages the allocator
 // has freed and marked reusable as resident until it needs them, so RSS there keeps growing with
 // nothing leaked: on GitHub's macos-15 runner the malloc zone held 427 MB resident, 28 MB of it
@@ -71,6 +76,7 @@ test(`${RENDERS} sequential renders of the poster stay within ${MAX_GROWTH_MB} M
   }
   const growth = peak - start
   t.diagnostic(`${what} ${start.toFixed(0)} MB at the start, peak ${peak.toFixed(0)} MB (+${growth.toFixed(0)} MB)`)
+  if (!MACOS) t.diagnostic(`MALLOC_ARENA_MAX=${process.env.MALLOC_ARENA_MAX ?? '(not set)'}`)
   if (MACOS) t.diagnostic(`RSS ${rssStart.toFixed(0)} MB at the start, peak ${rssPeak.toFixed(0)} MB (+${(rssPeak - rssStart).toFixed(0)} MB)`)
   // Where the memory is, should the limit be missed: what JS still holds, RSS after a full GC, and
   // on macOS how much the malloc zones hold allocated versus free.
