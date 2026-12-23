@@ -131,8 +131,8 @@ The package is published to npmjs.com as `@auxiox/psd-node` (public, MIT). To re
 workflow runs, and the `package` job publishes the `.tgz` it checked. It publishes through npm's
 **trusted publishing**: npm accepts the job's GitHub OIDC token, so there is no npm token in the
 repository. That needs a trusted publisher on the package's settings page on npmjs.com (GitHub
-Actions; user `ayhamthemayhem`, repository `psd-native`, workflow `prebuild.yml`), or
-`npm trust github @auxiox/psd-node --repo ayhamthemayhem/psd-native --file prebuild.yml`. A
+Actions; user `ayhamthemayhem`, repository `psd-node`, workflow `prebuild.yml`), or
+`npm trust github @auxiox/psd-node --repo ayhamthemayhem/psd-node --file prebuild.yml`. A
 trusted publisher that hasn't published within 2 days of being added expires, so add it just before
 the release that will use it.
 
@@ -147,8 +147,8 @@ npm publish ./auxiox-psd-node-<version>.tgz --access public
 ```
 
 The repository is public, so npm adds a provenance statement to versions the workflow publishes; ones
-published by hand have none. Up to 0.1.0 the package was called `@auxiox/psd-native`; the C++ code, the
-binary's file name (`psd_native.node`) and the GitHub repository keep that name.
+published by hand have none. Up to 0.1.0 the package was called `@auxiox/psd-native`; the C++ code and
+the binary's file name (`psd_native.node`) keep that name.
 
 ## Updating PhotoshopAPI
 
