@@ -19,7 +19,7 @@
 // the renders. Start at concurrency 2 and raise it while watching memory (README, "Running in
 // production").
 //
-// psd-native is imported inside execute(), not at the top of this file: dispatching imports this
+// psd-node is imported inside execute(), not at the top of this file: dispatching imports this
 // file in the HTTP process, and the HTTP process must never load the native addon (a crash in
 // native code ends the whole process; README, "Render in a worker process").
 import { createHash, randomUUID } from 'node:crypto'

@@ -1,4 +1,4 @@
-// Public API of @auxiox/psd-native: input validation, loading the native binary, error mapping.
+// Public API of @auxiox/psd-node: input validation, loading the native binary, error mapping.
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,7 +31,7 @@ function loadNative(): NativeAddon {
   } catch (error) {
     const platform = `${process.platform}-${process.arch}`
     throw new Error(
-      `@auxiox/psd-native couldn't load its native binary on ${platform}. It ships binaries for darwin-arm64 ` +
+      `@auxiox/psd-node couldn't load its native binary on ${platform}. It ships binaries for darwin-arm64 ` +
         `(macOS 15+) and linux-x64 (glibc 2.35+, a CPU with AVX2); Alpine/musl, Windows, Intel Macs and ` +
         `Linux arm64 aren't supported. ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },

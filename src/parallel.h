@@ -1,6 +1,6 @@
 // Tiny row-parallel loop for the core's own pixel work (resampling, compositing).
 //
-// Threads per call are capped by PSD_NATIVE_THREADS (default: min(hardware threads, 8)). The
+// Threads per call are capped by PSD_NODE_THREADS (default: min(hardware threads, 8)). The
 // core runs inside a libuv pool thread, so total threads = concurrent renders x this cap; the
 // README tells callers to keep render concurrency low.
 #pragma once
@@ -17,7 +17,7 @@ namespace psdnative {
 
 inline unsigned core_threads() {
   static const unsigned n = [] {
-    if (const char* env = std::getenv("PSD_NATIVE_THREADS")) {
+    if (const char* env = std::getenv("PSD_NODE_THREADS")) {
       const long v = std::strtol(env, nullptr, 10);
       if (v >= 1 && v <= 256) return static_cast<unsigned>(v);
     }

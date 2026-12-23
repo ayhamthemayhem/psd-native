@@ -1,12 +1,12 @@
-# @auxiox/psd-native
+# @auxiox/psd-node
 
-[![npm version](https://img.shields.io/npm/v/@auxiox/psd-native.svg)](https://www.npmjs.com/package/@auxiox/psd-native)
-[![license: MIT](https://img.shields.io/npm/l/@auxiox/psd-native.svg)](#license)
-[![node](https://img.shields.io/node/v/@auxiox/psd-native.svg)](#install)
+[![npm version](https://img.shields.io/npm/v/@auxiox/psd-node.svg)](https://www.npmjs.com/package/@auxiox/psd-node)
+[![license: MIT](https://img.shields.io/npm/l/@auxiox/psd-node.svg)](#license)
+[![node](https://img.shields.io/node/v/@auxiox/psd-node.svg)](#install)
 
 Render Photoshop documents in Node.js, without Photoshop.
 
-`@auxiox/psd-native` reads PSD and PSB files, composites their layers following Photoshop's rules
+`@auxiox/psd-node` reads PSD and PSB files, composites their layers following Photoshop's rules
 (blend modes, masks, clipping, groups) and gives you the pixels. It can also swap the contents of
 smart objects for your own images, following the smart object's transform, perspective and warp, so
 one document can be rendered again and again with different pictures in it.
@@ -16,7 +16,7 @@ with prebuilt binaries: nothing to compile and no system libraries to install. T
 as raw RGBA, ready for [sharp](https://sharp.pixelplumbing.com) or any other image library.
 
 ```ts
-import { render } from '@auxiox/psd-native'
+import { render } from '@auxiox/psd-node'
 import sharp from 'sharp'
 
 const image = await render({ templatePath: 'poster.psd', slots: {} })
@@ -55,7 +55,7 @@ await sharp(image.data, { raw: { width: image.width, height: image.height, chann
 ## Install
 
 ```sh
-npm install @auxiox/psd-native
+npm install @auxiox/psd-node
 ```
 
 Requires **Node.js 24 or later** on one of these platforms. The package carries prebuilt binaries
@@ -178,7 +178,7 @@ await Promise.all([worker(), worker()])
 ### Handle bad files
 
 ```ts
-import { PsdError } from '@auxiox/psd-native'
+import { PsdError } from '@auxiox/psd-node'
 
 async function preview(path: string) {
   try {
@@ -196,7 +196,7 @@ async function preview(path: string) {
 ## API
 
 ```ts
-import { inspect, render, version, PsdError } from '@auxiox/psd-native'
+import { inspect, render, version, PsdError } from '@auxiox/psd-node'
 ```
 
 `inspect` and `render` can be called concurrently from anywhere; each runs on libuv's thread pool.
@@ -358,7 +358,7 @@ when you render files from users:
 - render in a queue worker or child process, **not in your HTTP server process**, and have the
   queue or a process manager restart it when it dies;
 - if your job module is also imported by the web process (to dispatch jobs, for example), import
-  `@auxiox/psd-native` lazily inside the job's handler, so only the worker loads it;
+  `@auxiox/psd-node` lazily inside the job's handler, so only the worker loads it;
 - treat a job whose worker died as failed for that file, and don't retry it forever.
 
 Worker threads (`worker_threads`, Piscina) work too, and can be terminated mid-render; they share
@@ -381,7 +381,7 @@ UV_THREADPOOL_SIZE=8 node worker.js   # read at startup; start with 2 concurrent
 ```
 
 Each render also starts threads of its own. Fitting images, warping and compositing use up to 8 (or
-the number of cores, if lower); set the `PSD_NATIVE_THREADS` environment variable before the first
+the number of cores, if lower); set the `PSD_NODE_THREADS` environment variable before the first
 render to change that. PhotoshopAPI adds its own while it reads the document: across every core on
 macOS, compression threads on Linux. So a few renders at once can already keep every core busy.
 
