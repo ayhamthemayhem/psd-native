@@ -46,6 +46,8 @@ docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in no
 - **Stress tests** (`test/stress/`): 20 renders at once must all match their sequential results
   while a 10 ms timer keeps firing (longest gap under 50 ms), and 200 renders in a row must stay
   within 150 MB of where they started: RSS on Linux, the physical footprint on macOS.
+  `npm test` sets `MALLOC_ARENA_MAX=2` for them, so memory glibc keeps after it is freed doesn't
+  count as growth (see `docs/photoshopapi-notes.md`).
 - Most test templates are generated at test time from PhotoshopAPI's test files
   (`test/helpers/fixtures.ts`), so the suite needs nothing outside the repo.
 
