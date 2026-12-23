@@ -44,11 +44,12 @@ export interface SlotInput {
   artworkPath?: string
   artwork?: { data: Uint8Array; width: number; height: number }   // RGBA, straight alpha, sRGB
   fit?: FitMode
-  background?: string
+  background?: readonly [number, number, number, number]
 }
 ```
 
-Exactly one of `artworkPath` / `artwork` is required (`artwork_invalid` otherwise). The caller
+Exactly one of `artworkPath` / `artwork` is required (a `TypeError` otherwise, like other invalid
+arguments). The caller
 decodes once (sharp, or a previous render) and passes the same pixels to every template. An
 alternative with no API change is an internal decoded-artwork cache keyed by path + mtime, with a
 memory cap.
@@ -71,5 +72,5 @@ before and 186 MB of process RSS now, a real 65 MP JPEG 2.3 GB before and 186 MB
 `maxEdge` / `maxBytes` to artwork, so print files go through without lifting the template limits.
 The pixel cap stays as a bound on decode time and on WebP's buffer.
 
-The large "canvas" templates in the same set (750–950 MB PSDs) exceed the 500 MB `maxBytes` default;
+The large "canvas" templates in the same set (750–950 MB PSDs) exceed the 500 MiB `maxBytes` default;
 that is what `opts.maxBytes` is for, so no change is proposed there.

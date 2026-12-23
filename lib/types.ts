@@ -4,7 +4,7 @@ export type FitMode = 'cover' | 'contain' | 'stretch'
 
 export interface Slot {
   name: string            // 'default' for a layer named exactly '@design', else the part after '@design:'
-  layerPath: string       // e.g. 'Mockup/Shirt/@design:front'
+  layerPath: string       // e.g. 'Cover/@design:front'
   width: number           // smart object's original content size, px
   height: number
 }
@@ -38,14 +38,14 @@ export interface SlotInput {
 export interface RenderRequest {
   templatePath: string
   slots: Record<string, SlotInput> // key = Slot.name
-  hideLayers?: readonly string[]  // extra layer paths to skip
+  hideLayers?: readonly string[]  // layer paths to skip; unknown paths are ignored
 }
 
 export interface RenderResult {
   width: number
   height: number
   channels: 4
-  data: Buffer            // RGBA, 8-bit, sRGB, straight (non-premultiplied) alpha
+  data: Buffer            // RGBA, 8-bit, straight (non-premultiplied) alpha; sRGB if the document is
   warnings: TemplateWarning[]
   timings: { loadMs: number; replaceMs: number; compositeMs: number }
 }

@@ -82,7 +82,7 @@ export async function inspect(templatePath: string, opts?: LimitOptions): Promis
 
 /**
  * Replace the requested slots with artwork, composite every visible layer and return 8-bit RGBA
- * pixels (sRGB, straight alpha). Slots the request doesn't name keep their contents. Runs off the
+ * pixels (straight alpha; ICC profiles aren't applied, so sRGB if the document is). Slots the request doesn't name keep their contents. Runs off the
  * main thread; `data` is the native buffer itself (no copy).
  */
 export async function render(request: RenderRequest, opts?: LimitOptions): Promise<RenderResult> {

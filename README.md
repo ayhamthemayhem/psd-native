@@ -6,7 +6,7 @@
 
 Render Photoshop documents in Node.js, without Photoshop.
 
-`@auxiox/psd-native` reads PSD and PSB files, composites their layers the way Photoshop does
+`@auxiox/psd-native` reads PSD and PSB files, composites their layers following Photoshop's rules
 (blend modes, masks, clipping, groups) and gives you the pixels. It can also swap the contents of
 smart objects for your own images, following the smart object's transform, perspective and warp, so
 one document can be rendered again and again with different pictures in it.
@@ -28,20 +28,21 @@ await sharp(image.data, { raw: { width: image.width, height: image.height, chann
 
 ## Features
 
-- **Composite PSD and PSB files** (RGB, 8, 16 or 32 bits per channel) into 8-bit sRGB RGBA.
-- **Photoshop-accurate layer compositing**: every blend mode except dissolve, pixel and vector masks
-  (with feather and density), clipping masks, layer and fill opacity, groups (pass-through and
-  isolated), artboards, shape and fill layers. Renders are compared against the composites Photoshop
-  saves in its files: at most 0.5% of pixels differ, 1.5% with warps.
+- **Composite PSD and PSB files** (RGB, 8, 16 or 32 bits per channel) into 8-bit RGBA.
+- **Layer compositing modelled on Photoshop's**: every blend mode except dissolve, pixel and vector
+  masks (with feather and density), clipping masks, layer and fill opacity, groups (pass-through and
+  isolated), artboards, shape and fill layers. The test suite compares renders of sample documents
+  with the composites Photoshop saved in them, and allows at most 0.5% of pixels to differ (1.5% with
+  warps). Documents that use something under [Limitations](#limitations) can differ more.
 - **Replace smart object contents** with PNG, JPEG or WebP images, fitted to the smart object's
   canvas and placed with its scale, rotation, perspective and warp (custom warps included).
 - **Hide layers** for a single render, by path or by naming convention.
-- **Inspect documents**: size, bit depth, replaceable smart objects, and the features that won't
-  render exactly like Photoshop.
+- **Inspect documents**: size, bit depth, replaceable smart objects, and warnings for unsupported
+  features such as layer effects and adjustment layers.
 - **Async and non-blocking**: work runs on libuv's thread pool; every call returns a Promise.
 - **Careful with files you didn't make**: file size and dimensions are checked before pixels are
-  decoded, the parser has been fuzzed under AddressSanitizer, and every failure is a `PsdError`
-  with a stable `code`.
+  decoded, the parser has been fuzzed under AddressSanitizer, and problems with a file reject with
+  a `PsdError` that has a stable `code`.
 - **TypeScript types** included. ES module; `require()` works too.
 
 ## Contents
@@ -63,7 +64,7 @@ Requires **Node.js 24 or later** on one of these platforms. The package carries 
 | Platform | Supported | Requirements |
 | --- | --- | --- |
 | macOS, Apple Silicon (`darwin-arm64`) | ✅ | macOS 15 or later |
-| Linux x64, glibc (`linux-x64`) | ✅ | glibc 2.35 or later (Debian 12+, Ubuntu 22.04+) and a CPU with AVX2 (Intel Haswell / AMD Excavator, 2013 or later) |
+| Linux x64, glibc (`linux-x64`) | ✅ | glibc 2.35 or later (Debian 12+, Ubuntu 22.04+) and a CPU with AVX2 (Intel Haswell, AMD Excavator, or later) |
 | Linux arm64, Alpine (musl), Intel Macs | ❌ | Installs, but importing throws an error that names the supported platforms |
 | Windows | ❌ | npm refuses to install it |
 
@@ -110,7 +111,8 @@ for (const w of info.warnings) console.log(`${w.layerPath}: ${w.message}`)
 
 ### Leave layers out
 
-`hideLayers` takes layer paths (group names and the layer name, joined with `/`).
+`hideLayers` takes layer paths (group names and the layer name, joined with `/`). Hiding a group hides
+everything in it.
 
 ```ts
 // The same document with and without its watermark and background.
@@ -146,10 +148,10 @@ const image = await render({
 })
 ```
 
-### Generate product mockups in bulk
+### Render one document with many images
 
-One template, many designs: here a t-shirt template rendered with every image in a folder, at most
-two at a time.
+For example, to make mockups: here a t-shirt document is rendered with every image in a folder, at
+most two at a time.
 
 ```ts
 import { readdir } from 'node:fs/promises'
@@ -201,8 +203,9 @@ import { inspect, render, version, PsdError } from '@auxiox/psd-native'
 
 ### `inspect(templatePath, options?)`
 
-Reads a document's size, its replaceable smart objects and the features it uses that won't render
-exactly like Photoshop, without compositing anything.
+Reads a document's size, its replaceable smart objects and the unsupported features it uses (see
+[Warnings](#warnings)), without compositing anything. A document with no `@design` smart objects isn't
+an error: `slots` is empty.
 
 ```ts
 const info = await inspect('layout.psd')
@@ -234,23 +237,27 @@ const out = await render({
 - **`slots`** maps slot names to images; `{}` renders the document as it is. A slot is a smart
   object named `@design` (slot `default`) or `@design:<name>` (slot `<name>`). Slots the request
   leaves out keep what the document has in them. Naming a slot the document doesn't have rejects
-  with `slot_not_found`, or `no_design_slot` if it has none at all.
+  with `slot_not_found`, or `no_design_slot` if it has none at all. Smart objects with the same slot
+  name are all filled, and so are other instances of a slot's smart object (copies that share its
+  contents), as in Photoshop.
 - **`artworkPath`**: a PNG, JPEG or WebP file. The image is fitted to the smart object's canvas,
   then placed with the smart object's transform and warp. `fit` says how:
   - `cover` (default): fill the canvas, keep the aspect ratio, crop the overflow (centered);
   - `contain`: fit inside the canvas, keep the aspect ratio, fill the rest with `background`
     (RGBA, 0–255; default transparent);
   - `stretch`: fill the canvas exactly, ignoring the aspect ratio.
-- **`hideLayers`**: layer paths to leave out of this render.
+- **`hideLayers`**: layer paths to leave out of this render. They must match exactly; a path that
+  matches no layer is ignored.
 
 The result:
 
-- **`data`** is 8-bit RGBA, sRGB, straight (not premultiplied) alpha, `width × height × 4` bytes,
+- **`data`** is 8-bit RGBA, straight (not premultiplied) alpha, `width × height × 4` bytes,
   row by row from the top left. It is the native buffer itself, not a copy, freed when the Buffer
   is garbage collected. Because it is memory owned by the addon, it can't be transferred to another
   thread (`postMessage(data.buffer, [data.buffer])` throws); post it without the transfer list to
-  copy it.
-- **`warnings`** are the same as `inspect`'s.
+  copy it. The colors are sRGB when the document and the images are; ICC profiles aren't applied
+  (see [Limitations](#limitations)).
+- **`warnings`** are like `inspect`'s, without those for layers in `hideLayers`.
 - **`timings`** is how long loading the document, replacing the smart objects and compositing
   took, in milliseconds.
 
@@ -307,7 +314,9 @@ Failures reject with a `PsdError` that has a `code` and, when one layer is to bl
 ## Warnings
 
 Features a document uses that aren't rendered the way Photoshop would. `inspect` and `render` both
-report them; each has a `message` in plain language that's safe to show to end users.
+report them, for visible layers only; each has a `message` in plain language that's safe to show to
+end users. They don't cover every difference: [Limitations](#limitations) lists the ones that come
+without a warning.
 
 | `code` | What happens |
 | --- | --- |
@@ -319,7 +328,8 @@ report them; each has a `message` in plain language that's safe to show to end u
 
 ## Preparing documents
 
-Any layered PSD or PSB renders as it is. To make parts of it replaceable or optional:
+A layered RGB document needs no preparation to be rendered as it is. To make parts of it replaceable
+or optional:
 
 - **Name a replaceable smart object `@design`**, or `@design:front`, `@design:back`, ... for several
   in one document. The smart object must be **embedded** (Convert to Smart Object, or Place
@@ -332,8 +342,8 @@ Any layered PSD or PSB renders as it is. To make parts of it replaceable or opti
 - **Flatten what isn't supported** (see [Limitations](#limitations)): to keep the look of a layer
   effect or an adjustment layer, rasterize or merge it into a pixel layer, for example a shadow as
   its own layer in multiply mode.
-- **Check new documents with `inspect()`**: its slots and warnings show what will be replaced and
-  what won't look exactly like Photoshop.
+- **Check new documents with `inspect()`**: its slots show what can be replaced, and its warnings which
+  layers use unsupported features. Then compare a first render with Photoshop.
 
 ## Running in production
 
@@ -370,9 +380,10 @@ at once:
 UV_THREADPOOL_SIZE=8 node worker.js   # read at startup; start with 2 concurrent renders
 ```
 
-PhotoshopAPI parallelizes inside a render too: on macOS across every core, on Linux on the render's
-own thread plus compression threads. Running more renders at once than you have cores doesn't make
-them finish sooner.
+Each render also starts threads of its own. Fitting images, warping and compositing use up to 8 (or
+the number of cores, if lower); set the `PSD_NATIVE_THREADS` environment variable before the first
+render to change that. PhotoshopAPI adds its own while it reads the document: across every core on
+macOS, compression threads on Linux. So a few renders at once can already keep every core busy.
 
 ### Memory
 
@@ -401,8 +412,9 @@ file that you rename into place, so concurrent jobs never read half a file.
 
 ## Performance
 
-Measured on an Apple M5 Pro: a landscape frame mockup with a 9,600 × 6,800 px JPEG placed in its
-smart object, encoded to a 2000 px WebP with sharp.
+Measured on an Apple M5 Pro: a 2000 × 1600 document with one smart object in perspective, blended in
+multiply over a photo. A 9,600 × 6,800 px JPEG is placed in the smart object, and the result is
+encoded to WebP with sharp.
 
 | Step | Time |
 | --- | --- |
@@ -411,18 +423,29 @@ smart object, encoded to a 2000 px WebP with sharp.
 | Composite the document | 21 ms |
 | Encode the WebP (sharp) | 132 ms |
 
-Twenty concurrent renders kept the event loop responsive: the longest gap between 10 ms timer ticks
-stayed around 12 ms.
+Renders don't block the event loop: with 20 running at once, the test suite requires a 10 ms timer to
+keep firing with no gap over 50 ms.
 
 ## Limitations
 
 - **Not rendered:** layer effects (shadows, strokes, glows, overlays), adjustment layers, the
   dissolve blend mode. `inspect` reports each as a warning.
+- **Blend modes with Fill below 100%:** color burn, color dodge, linear burn, linear dodge (add) and
+  vivid light come out weaker than in Photoshop when the layer's Fill (not its Opacity) is reduced.
+  There is no warning for this. Use Opacity instead where you can.
 - **Text** is drawn as Photoshop last saved it; it can't be edited or re-rendered.
 - **Documents with no layers at all**, only a flattened image, aren't supported yet: `inspect` and
-  `render` reject them with `no_design_slot`.
-- **Smart objects** to replace must be embedded, not linked.
-- **Color:** RGB documents only; the output is 8-bit sRGB.
+  `render` reject them with `no_design_slot` or `internal`, depending on how the file was written. If
+  the program that saved the file added an empty layer to it, the render is blank instead.
+- **Smart objects** to replace must be embedded, not linked. Puppet Warp, Perspective Warp and other
+  smart filters aren't applied to the new contents; smart objects you don't replace keep the pixels
+  Photoshop saved.
+- **Color:** RGB documents only, 8-bit output. ICC profiles are ignored, in documents and in the images
+  placed in them: color values are treated as sRGB (linear light in 32-bit documents). For a document in
+  Adobe RGB or Display P3, the output is still in that color space: convert it, or tag it with the
+  profile, yourself. Convert images to the document's color space before placing them.
+- **Some files can't be parsed**, among them some written by GIMP or very old software. They reject with
+  `internal`.
 - **Read-only:** the library renders documents; it doesn't write PSD files.
 - **Platforms:** macOS on Apple Silicon and Linux x64 with glibc (see [Install](#install)).
 

@@ -18,7 +18,7 @@ struct Limits {
 
 struct Slot {
   std::string name;        // "default" for "@design", else the part after "@design:"
-  std::string layer_path;  // e.g. "Mockup/Shirt/@design:front"
+  std::string layer_path;  // e.g. "Cover/@design:front"
   uint32_t width = 0;      // smart object's original content size
   uint32_t height = 0;
 };
