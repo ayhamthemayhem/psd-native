@@ -134,13 +134,14 @@ Actions; user `ayhamthemayhem`, repository `psd-native`, workflow `prebuild.yml`
 trusted publisher that hasn't published within 2 days of being added expires, so add it just before
 the release that will use it.
 
-Trusted publishing only works for a package that already exists, so the first version (0.1.0) is
-published by hand, from the `.tgz` the `package` job built on `main`:
+A version can also be published by hand, from the `.tgz` the `package` job built on `main`; then don't
+push its tag, or the workflow tries to publish it again and fails. The first version (0.1.0) had to be
+published this way, because trusted publishing only works for a package that already exists:
 
 ```sh
-gh run download <run id> -n package                         # auxiox-psd-native-0.1.0.tgz
+gh run download <run id> -n package                         # auxiox-psd-native-<version>.tgz
 npm login                                                    # an npm account in the auxiox org
-npm publish ./auxiox-psd-native-0.1.0.tgz --access public
+npm publish ./auxiox-psd-native-<version>.tgz --access public
 ```
 
 The repository is private, so npm adds no provenance statement to the published versions.
