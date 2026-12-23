@@ -1,4 +1,4 @@
-# Maintaining @auxiox/psd-native
+# Maintaining @auxiox/psd-node
 
 Building, testing and releasing the package, the tools in this repository that aren't part of the
 package (the render CLI and the Adonis job example), and updating PhotoshopAPI. The user-facing
@@ -98,7 +98,7 @@ UV_THREADPOOL_SIZE=8 node ace queue:work --queue=mockups --concurrency=2
 
 What it does, and why:
 
-- **psd-native is imported inside `execute()`**, not at the top of the file. Dispatching imports the
+- **psd-node is imported inside `execute()`**, not at the top of the file. Dispatching imports the
   job file in the HTTP process, which must never load the addon (see "Render in a worker process" in the README).
 - **Templates are kept on local disk** between jobs (`render()` reads files), named by the
   storage key and its etag, so a template replaced in storage is fetched again. Downloads land in a
@@ -124,27 +124,29 @@ What it does, and why:
   two binaries, `package.json`, `README.md`, `LICENSE` and `THIRD_PARTY_NOTICES.md` (`tools/check-pack.mjs`), loads the Linux
   binary from that layout and uploads the `.tgz`.
 
-The package is published to npmjs.com as `@auxiox/psd-native` (public, MIT). To release: bump
+The package is published to npmjs.com as `@auxiox/psd-node` (public, MIT). To release: bump
 `version` in `package.json`, merge, then tag `v<version>` on `main` and push the tag. The same
 workflow runs, and the `package` job publishes the `.tgz` it checked. It publishes through npm's
 **trusted publishing**: npm accepts the job's GitHub OIDC token, so there is no npm token in the
 repository. That needs a trusted publisher on the package's settings page on npmjs.com (GitHub
 Actions; user `ayhamthemayhem`, repository `psd-native`, workflow `prebuild.yml`), or
-`npm trust github @auxiox/psd-native --repo ayhamthemayhem/psd-native --file prebuild.yml`. A
+`npm trust github @auxiox/psd-node --repo ayhamthemayhem/psd-native --file prebuild.yml`. A
 trusted publisher that hasn't published within 2 days of being added expires, so add it just before
 the release that will use it.
 
 A version can also be published by hand, from the `.tgz` the `package` job built on `main`; then don't
-push its tag, or the workflow tries to publish it again and fails. The first version (0.1.0) had to be
-published this way, because trusted publishing only works for a package that already exists:
+push its tag, or the workflow tries to publish it again and fails. The first version under a new name
+has to be published this way, because trusted publishing only works for a package that already exists:
 
 ```sh
-gh run download <run id> -n package                         # auxiox-psd-native-<version>.tgz
+gh run download <run id> -n package                         # auxiox-psd-node-<version>.tgz
 npm login                                                    # an npm account in the auxiox org
-npm publish ./auxiox-psd-native-<version>.tgz --access public
+npm publish ./auxiox-psd-node-<version>.tgz --access public
 ```
 
-The repository is private, so npm adds no provenance statement to the published versions.
+The repository is public, so npm adds a provenance statement to versions the workflow publishes; ones
+published by hand have none. Up to 0.1.0 the package was called `@auxiox/psd-native`; the C++ code, the
+binary's file name (`psd_native.node`) and the GitHub repository keep that name.
 
 ## Updating PhotoshopAPI
 

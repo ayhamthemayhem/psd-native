@@ -137,7 +137,7 @@ jobs:
       - name: Publish
         # Publishes the tarball checked above. Needs the package's trusted publisher on npmjs.com
         # (this repository, workflow prebuild.yml) and npm 11.5.1 or later. The repository is
-        # private, so npm adds no provenance statement.
+        # public, so npm adds a provenance statement.
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           version=$(node -p "require('./package.json').version")
@@ -147,4 +147,4 @@ jobs:
           fi
           node -e "const [a, b, c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)" \
             || { echo "npm $(npm --version) is too old for trusted publishing (needs 11.5.1+)" >&2; exit 1; }
-          npm publish "./auxiox-psd-native-${version}.tgz"
+          npm publish "./auxiox-psd-node-${version}.tgz"

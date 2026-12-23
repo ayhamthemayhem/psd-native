@@ -901,7 +901,7 @@ std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& 
   }
   psapi::LayerInfo* li = layer_info_of(*doc, header.depth);
   if (!li || li->m_LayerRecords.empty()) {
-    throw PsdError(ErrorCode::no_design_slot, "The document has no layers, only a flattened image: psd-native renders layered documents");
+    throw PsdError(ErrorCode::no_design_slot, "The document has no layers, only a flattened image: psd-node renders layered documents");
   }
   auto infos = scan_records(*li, header.depth == 32);
   return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer, max_edge);
