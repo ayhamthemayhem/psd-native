@@ -21,7 +21,7 @@
 //
 // psd-native is imported inside execute(), not at the top of this file: dispatching imports this
 // file in the HTTP process, and the HTTP process must never load the native addon (a crash in
-// native code ends the whole process; README, "Run renders in a worker process").
+// native code ends the whole process; README, "Render in a worker process").
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { access, mkdir, rename, rm } from 'node:fs/promises'
@@ -77,7 +77,7 @@ export default class RenderMockup extends Job<RenderMockupPayload> {
       // thrown, and the queue retries them.
       if (error instanceof PsdError && error.code !== 'internal') {
         logger.warn({ templateKey, artworkKey, code: error.code, layerPath: error.layerPath }, error.message)
-        // e.g. mark the product's mockup as failed here, with error.code for the store owner
+        // e.g. mark this render as failed here, with error.code for the user
         return
       }
       throw error

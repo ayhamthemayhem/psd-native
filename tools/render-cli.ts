@@ -1,5 +1,5 @@
-// Render a mockup from the command line: put artwork into a template's @design slot(s), composite,
-// and encode the result with sharp. The output format follows the file extension.
+// Render a PSD from the command line: put images into its @design slot(s), composite, and encode
+// the result with sharp; or inspect it. The output format follows the file extension.
 //
 //   node tools/render-cli.ts template.psd art.png out.webp
 //   node tools/render-cli.ts two-slots.psb front=a.png back=b.png out.png --fit contain
@@ -32,7 +32,7 @@ Options:
   --max-size <px>     shrink the output so neither side exceeds this (default: full size)
   --quality <1-100>   WebP, JPEG and AVIF quality (default 88)
   --max-edge <px>     limit on template and artwork sides (default 10000)
-  --max-bytes <n>     limit on template and artwork file sizes (default 500 MB)
+  --max-bytes <n>     limit on template and artwork file sizes (default 500 MiB)
   --inspect           print the template's size, slots and warnings instead of rendering
   --json              print the result as JSON
   -h, --help          this text

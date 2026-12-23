@@ -1,14 +1,17 @@
 {
   "name": "@auxiox/psd-native",
   "version": "0.1.0",
-  "description": "Render product mockups from PSD/PSB templates: replace smart objects, composite, return RGBA pixels. Node-API addon over PhotoshopAPI.",
+  "description": "Render PSD and PSB files in Node.js without Photoshop: composite layers, replace smart objects, inspect documents, get RGBA pixels. Prebuilt Node-API addon over PhotoshopAPI.",
   "keywords": [
     "psd",
     "psb",
     "photoshop",
-    "mockup",
     "smart-object",
+    "layers",
+    "compositing",
     "render",
+    "image",
+    "mockup",
     "napi",
     "addon"
   ],

@@ -47,7 +47,7 @@ export async function renderMockup(input: MockupInput): Promise<Mockup> {
 
   const out = await render({ templatePath: input.templatePath, slots, hideLayers: input.hideLayers }, input.limits)
 
-  // out.data is RGBA, 8-bit, sRGB, straight alpha: sharp's raw input as is.
+  // out.data is 8-bit RGBA, straight alpha: sharp's raw input as is (sRGB, if the template is).
   const maxSize = input.maxSize ?? 2000
   const start = performance.now()
   const { data, info } = await sharp(out.data, { raw: { width: out.width, height: out.height, channels: 4 } })

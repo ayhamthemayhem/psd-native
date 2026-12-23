@@ -39,7 +39,7 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | Fact | Value |
 | --- | --- |
 | Async pattern | `src/promise_worker.h`: an `AsyncWorker` that settles a `Promise`. The constructor copies the inputs; `Run()` (libuv pool thread) only calls the core; `Result()` builds the JS value on the main thread. `inspect_worker.cc` is a thin subclass. |
-| Exceptions on the pool thread | node-addon-api's `AsyncWorker::OnExecute` only catches `std::exception` (anything else would escape into libuv and terminate), and treats an **empty** `SetError` message as success. So `Run()` is wrapped in `catch (...)`, the exception kept as an `exception_ptr`, and classified on the main thread by `describe()` (`convert.cc`): `PsdError` keeps its code, `std::bad_alloc` is `too_large`, anything else `internal`. If building the result throws, the promise is rejected, not left pending. |
+| Exceptions on the pool thread | node-addon-api's `AsyncWorker::OnExecute` only catches `std::exception` (anything else would escape into libuv and terminate), and treats an **empty** `SetError` message as success. So `Run()` is wrapped in `catch (...)`, the exception kept as an `exception_ptr`, and classified on the main thread by `describe()` (`errors.cc`): `PsdError` keeps its code, `std::bad_alloc` is `too_large`, anything else `internal`. If building the result throws, the promise is rejected, not left pending. |
 | JS errors | A plain `Error` with `code` and (when known) `layerPath`; `lib/index.ts` turns it into a `PsdError` with the native error as `cause`. Unknown codes become `internal`. |
 | Validation | `lib/index.ts` checks arguments first (`TypeError`); the binary checks them again (`limits_from_js`, `TypeError`), so calling the `.node` directly can't pass garbage into the core. `inspect()`/`render()` are `async`, so a bad argument is a rejected promise, not a synchronous throw. |
 | `inspect()` behaviour | No `@design` layers is **not** an error: `slots` is empty (`render()` rejects with `no_design_slot`). Warnings come from building the layer tree plus `collect_blend_warnings()` (the `blend_mode_unsupported` warnings compositing would add; before step 4 inspect missed them). `group_options_ignored` is never emitted: groups with opacity, masks or a blend mode are composited properly. |
@@ -83,8 +83,11 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
   Fix: `init_libraries()` (`psd_document.cc`), under `std::call_once` before PhotoshopAPI first
   runs, calls `blosc2_init()` and does one small shuffled compression on that one thread. After it:
   0 in 2,500, plus the fuzz reruns below. (Calling only `blosc2_init()` didn't help: still 3 in 2,500.)
-- So total threads ≈ libuv workers × the GCD pool on macOS. On Linux it's libuv workers, plus
-  blosc2's threads (`hardware_concurrency() / 2` per compression context). Keep render concurrency low (README).
+- The core's own loops (fitting, warping, compositing; `src/parallel.h`) use up to
+  min(hardware threads, 8) threads per render on both platforms; `PSD_NATIVE_THREADS` overrides it.
+- So total threads ≈ libuv workers × (the core's threads + the GCD pool) on macOS. On Linux it's
+  libuv workers × the core's threads, plus blosc2's (`hardware_concurrency() / 2` per compression
+  context). Keep render concurrency low (README).
 
 ## Linux build (step 7)
 
@@ -176,13 +179,18 @@ error handling (two separate reviews). What changed:
 
 Left as they are, with the reasoning:
 
+- **ICC profiles** are ignored, in documents and in artwork: values are composited as they are stored
+  and the output isn't converted. Checked for artwork: a PNG tagged Display P3 renders the same bytes as
+  the same pixels untagged. The README says so under Limitations.
 - **Soft light** follows the W3C formula. Photoshop's may differ slightly; checking needs a stored
   composite that uses it.
 - **Memory while PhotoshopAPI reads a document** isn't bounded by the limits: it decodes every
   layer's channels at their declared size. The README tells users to render untrusted files in a
   worker with a memory limit.
-- **Layerless documents** (only the merged image) reject with `no_design_slot`: PhotoshopAPI doesn't
-  read the merged-image section. Its `FileSection` offsets would let the core read it later.
+- **Layerless documents** (only the merged image) reject with `no_design_slot`, or with `internal` when
+  the layer and mask section has length 0 (PhotoshopAPI reads past it and fails to parse). ag-psd writes
+  an empty layer into such files, so those open and render blank. PhotoshopAPI doesn't read the
+  merged-image section. Its `FileSection` offsets would let the core read it later.
 - **`render({ slots: {} })`** now composites any layered document, with or without `@design`
   layers (asked for during the review); asking for a slot the document doesn't have still rejects.
 
@@ -435,7 +443,8 @@ The psd-tools failures, by cause:
 - 165 layer effects and 42 adjustment layers: out of v1 scope; the warnings are emitted.
 - 107 "fill-scaled" special blend modes: color burn, color dodge, linear burn, linear dodge and
   vivid light with fill < 100%. Photoshop's result is stronger than an alpha mix there. **Known
-  gap**: not implemented (mockup shading layers normally keep fill at 100% and use opacity).
+  gap**: not implemented, and no warning is emitted; the README lists it under
+  Limitations.
 - 1 dissolve (unsupported; warns).
 - 5 others: `layer_mask_data.psd/.psb` (synthetic; its composite doesn't match its base colour),
   `mask-density-layervectormask.psd` (vector and pixel mask with different densities; channel -2

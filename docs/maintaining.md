@@ -5,7 +5,7 @@ package (the render CLI and the Adonis job example), and updating PhotoshopAPI. 
 documentation is the [README](../README.md).
 
 - [Building from source](#building-from-source) · [Tests](#tests) ·
-  [Command line](#trying-templates-from-the-command-line) · [Adonis example](#adonis-queue-job-example) ·
+  [Command line](#rendering-from-the-command-line) · [Adonis example](#adonis-queue-job-example) ·
   [CI and releases](#ci-and-releases) · [Updating PhotoshopAPI](#updating-photoshopapi) ·
   [Third-party notices](#third-party-notices) · [Other documents](#other-documents)
 
@@ -49,17 +49,18 @@ docker build -f docker/Dockerfile.build .   # linux-x64: build + all tests in no
 - Most test templates are generated at test time from PhotoshopAPI's test files
   (`test/helpers/fixtures.ts`), so the suite needs nothing outside the repo.
 
-## Trying templates from the command line
+## Rendering from the command line
 
-`tools/render-cli.ts` renders one mockup from a checkout of this repository (after `npm run build`;
-it isn't part of the package). Use it to check a template before it goes live, or to script
-renders:
+`tools/render-cli.ts` inspects a document, or fills its slots and renders it, from a checkout of this
+repository (after `npm run build`; it isn't part of the package). Use it to check a document or to
+script renders. It needs an image for at least one slot; to render a document as it is, call
+`render()` with `slots: {}`.
 
 ```sh
-node tools/render-cli.ts tee-front.psd art.png out.webp            # the template's only slot
+node tools/render-cli.ts poster.psd art.png out.webp               # the document's only slot
 node tools/render-cli.ts two-slots.psb front=a.png back=b.jpg out.png --fit contain
-node tools/render-cli.ts tee-front.psd art.png out.jpg --max-size 2000 --quality 85
-node tools/render-cli.ts tee-front.psd --inspect                   # size, slots, warnings
+node tools/render-cli.ts poster.psd art.png out.jpg --max-size 2000 --quality 85
+node tools/render-cli.ts poster.psd --inspect                      # size, slots, warnings
 ```
 
 The output format follows the extension (`.webp`, `.png`, `.jpg`, `.avif`, `.tiff`; JPEG turns
@@ -69,7 +70,7 @@ transparency white). It prints the size and where the time went, plus any templa
 out.webp: 2000×1600 webp, 228 KB | load 10 ms, replace 329 ms, composite 21 ms, encode 132 ms | 562 ms since the process started
 ```
 
-Other options: `--hide <layerPath>` (repeatable), `--max-edge`/`--max-bytes` (the limits; artwork
+Other options: `--slot <name>` (where a bare image goes), `--hide <layerPath>` (repeatable), `--max-edge`/`--max-bytes` (the limits; artwork
 over 10,000 px a side needs `--max-edge`), `--json` for a machine-readable result. Exit code 1 means
 the render or the output failed (`error <code>: ...` when the template or artwork was rejected), 2
 bad arguments. `--help` lists everything.
@@ -77,8 +78,9 @@ bad arguments. `--help` lists everything.
 ## Adonis queue job example
 
 `examples/adonis-job.ts` is a complete job for [`@adonisjs/queue`](https://docs.adonisjs.com/guides/digging-deeper/queues)
-(AdonisJS 7.6+; the package is experimental, so pin its version) that renders a mockup and uploads
-it as WebP with [Drive](https://docs.adonisjs.com/guides/digging-deeper/drive). It goes in the app
+(AdonisJS 7.6+; the package is experimental, so pin its version) that shows how to render in a
+queue worker. Its use case is a mockup: it puts an image into a template's slot and uploads the result
+as WebP with [Drive](https://docs.adonisjs.com/guides/digging-deeper/drive). It goes in the app
 as `app/jobs/render_mockup.ts`, with `examples/mockup-renderer.ts` (render + WebP encode, no Adonis)
 as `app/services/mockup_renderer.ts`.
 
@@ -97,7 +99,7 @@ UV_THREADPOOL_SIZE=8 node ace queue:work --queue=mockups --concurrency=2
 What it does, and why:
 
 - **psd-native is imported inside `execute()`**, not at the top of the file. Dispatching imports the
-  job file in the HTTP process, which must never load the addon (see "Crashes" in the README).
+  job file in the HTTP process, which must never load the addon (see "Render in a worker process" in the README).
 - **Templates are kept on local disk** between jobs (`render()` reads files), named by the
   storage key and its etag, so a template replaced in storage is fetched again. Downloads land in a
   temporary file that is renamed into place, so parallel jobs never read half a template. Old copies
@@ -118,8 +120,8 @@ What it does, and why:
   `node:24-bookworm`), exporting the prebuild.
 - Both check that `THIRD_PARTY_NOTICES.md` lists every vcpkg library they built
   (`tools/third-party-notices.mjs --check`).
-- `package`: puts both prebuilds next to `dist/`, checks the package holds exactly `dist/`, the
-  two binaries, `LICENSE` and `THIRD_PARTY_NOTICES.md` (`tools/check-pack.mjs`), loads the Linux
+- `package`: puts both prebuilds next to `dist/`, checks the package holds only `dist/`, the
+  two binaries, `package.json`, `README.md`, `LICENSE` and `THIRD_PARTY_NOTICES.md` (`tools/check-pack.mjs`), loads the Linux
   binary from that layout and uploads the `.tgz`.
 
 The package is published to npmjs.com as `@auxiox/psd-native` (public, MIT). To release: bump
@@ -182,5 +184,6 @@ binary, sse2neon only in the macOS one.
   core works around and how they were measured.
 - `docs/api-changes.md`: proposed changes to the public API (not made).
 - `docs/blockers.md`: open problems.
-- `psd-native Node.js addon spec for PhotoshopAPI.md`: the original specification (it uses the
-  placeholder scope `@yourshop`).
+- `psd-native Node.js addon spec for PhotoshopAPI.md`: the original specification, kept as
+  written. It is out of date in places (the placeholder scope `@yourshop`, the mockup-only scope, the
+  CI runner); the README and `docs/photoshopapi-notes.md` say how things are now.
