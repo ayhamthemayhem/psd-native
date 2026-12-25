@@ -1,4 +1,5 @@
-// Node-API entry point: version(), inspect() and render().
+// Node-API entry point: version(), inspect(), render(), openDocument() and
+// createDocument().
 // Like all of the Node glue, it never includes PhotoshopAPI: it only calls the core.
 #include <napi.h>
 
@@ -6,6 +7,7 @@
 #include <utility>
 
 #include "convert.h"
+#include "document_object.h"
 #include "inspect_worker.h"
 #include "render_worker.h"
 #include "pipeline.h"
@@ -53,6 +55,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("version", Napi::Function::New(env, Version, "version"));
   exports.Set("inspect", Napi::Function::New(env, Inspect, "inspect"));
   exports.Set("render", Napi::Function::New(env, Render, "render"));
+  DocumentObject::Register(env, exports);
   return exports;
 }
 

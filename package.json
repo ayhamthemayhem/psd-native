@@ -1,7 +1,7 @@
 {
   "name": "@auxiox/psd-node",
   "version": "0.1.1",
-  "description": "Render PSD and PSB files in Node.js without Photoshop: composite layers, replace smart objects, inspect documents, get RGBA pixels. Prebuilt Node-API addon over PhotoshopAPI.",
+  "description": "Render, edit and create PSD and PSB files in Node.js without Photoshop: composite layers, change and add layers, replace smart objects, inspect documents, get RGBA pixels. Prebuilt Node-API addon over PhotoshopAPI.",
   "keywords": [
     "psd",
     "psb",

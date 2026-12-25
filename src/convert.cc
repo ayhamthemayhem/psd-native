@@ -13,9 +13,6 @@ Napi::Error to_js_error(Napi::Env env, const ErrorInfo& error) {
   return js;
 }
 
-namespace {
-
-// A positive whole number no larger than `max`, or a TypeError naming `name`.
 uint64_t positive_int(Napi::Env env, const Napi::Value& v, const char* name, double max) {
   const double d = v.IsNumber() ? v.As<Napi::Number>().DoubleValue() : 0.0;
   if (!v.IsNumber() || !std::isfinite(d) || d < 1.0 || d > max || std::floor(d) != d) {
@@ -23,6 +20,8 @@ uint64_t positive_int(Napi::Env env, const Napi::Value& v, const char* name, dou
   }
   return static_cast<uint64_t>(d);
 }
+
+namespace {
 
 std::string string_at(Napi::Env env, const Napi::Object& o, const char* key, const char* name) {
   const Napi::Value v = o.Get(key);

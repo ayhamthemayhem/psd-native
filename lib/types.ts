@@ -1,4 +1,5 @@
 // Public types of @auxiox/psd-node.
+import type { Layer } from './document.js'
 
 export type FitMode = 'cover' | 'contain' | 'stretch'
 
@@ -65,4 +66,57 @@ export type PsdErrorCode =
   | 'slot_not_found'
   | 'artwork_invalid'
   | 'smart_object_linked'
+  | 'layer_not_found'
+  | 'unsupported_edit'
+  | 'write_failed'
   | 'internal'
+
+// --- editing: openPsd() and createPsd() ---
+
+export type BlendMode =
+  | 'pass-through'        // groups only
+  | 'normal' | 'dissolve'
+  | 'darken' | 'multiply' | 'color-burn' | 'linear-burn' | 'darker-color'
+  | 'lighten' | 'screen' | 'color-dodge' | 'linear-dodge' | 'lighter-color'
+  | 'overlay' | 'soft-light' | 'hard-light' | 'vivid-light' | 'linear-light' | 'pin-light' | 'hard-mix'
+  | 'difference' | 'exclusion' | 'subtract' | 'divide'
+  | 'hue' | 'saturation' | 'color' | 'luminosity'
+
+export type LayerType = 'pixel' | 'group' | 'artboard' | 'text' | 'shape' | 'fill' | 'smart-object' | 'adjustment'
+
+/** What can be changed on a layer. */
+export interface LayerProperties {
+  name?: string
+  opacity?: number        // 0-1
+  fill?: number           // fill opacity, 0-1
+  visible?: boolean
+  clipped?: boolean       // clipped to the layer below
+  locked?: boolean
+  blendMode?: BlendMode
+  x?: number              // left edge, px; pixel layers only
+  y?: number              // top edge, px; pixel layers only
+}
+
+/** Where a new layer goes: the top of the document by default. */
+export interface LayerPlace {
+  parent?: Layer | null   // a group; null or left out: the top level
+  index?: number          // place among its siblings, 0 = top (default)
+}
+
+export type AddGroupOptions = Omit<LayerProperties, 'x' | 'y'> & LayerPlace
+
+/** An image file, or 8-bit straight RGBA pixels, placed at x, y (default 0, 0). */
+export type AddImageOptions = LayerProperties &
+  LayerPlace &
+  ({ path: string } | { data: Uint8Array | Uint8ClampedArray; width: number; height: number })
+
+export interface CreateOptions {
+  width: number
+  height: number
+  bitDepth?: 8 | 16 | 32  // default 8
+  format?: 'psd' | 'psb'  // default 'psd' (up to 30,000 px); 'psb' goes up to 300,000 px
+}
+
+export interface SaveResult {
+  warnings: TemplateWarning[] // what the merged preview in the file doesn't show; the layers keep it
+}

@@ -498,8 +498,8 @@ class Document final : public PsdDocument {
 
  public:
   Document(const std::string& path, const HeaderInfo& header, std::unique_ptr<psapi::PhotoshopFile> doc,
-           std::vector<RecordInfo> infos, std::string slot_layer, uint32_t max_edge)
-      : header_(header), file_(std::move(doc), path), slot_layer_(std::move(slot_layer)), max_edge_(max_edge) {
+           std::vector<RecordInfo> infos, std::string slot_layer, uint32_t max_edge, bool as_is)
+      : header_(header), file_(std::move(doc), path), slot_layer_(std::move(slot_layer)), max_edge_(max_edge), as_is_(as_is) {
     walk(file_.layers(), "");
     if (infos.size() == entries_.size()) {
       for (size_t i = 0; i < infos.size(); ++i) entries_[i].info = std::move(infos[i]);
@@ -507,7 +507,7 @@ class Document final : public PsdDocument {
     // else: unexpected record layout. Leave the defaults: fill 100%, no stored smart-object
     // pixels (smart objects are re-rendered by PhotoshopAPI instead).
     for (size_t i = 0; i < entries_.size(); ++i) index_[entries_[i].layer.get()] = i;
-    find_slots();
+    if (!as_is_) find_slots();
   }
 
   const HeaderInfo& header() const override { return header_; }
@@ -789,7 +789,7 @@ class Document final : public PsdDocument {
       const Entry& e = entries_[index_.at(layer.get())];
       Node n;
       n.path = e.path;
-      n.visible = layer->visible() && !is_hide_name(layer->name()) && !hide.count(e.path);
+      n.visible = layer->visible() && (as_is_ || !is_hide_name(layer->name())) && !hide.count(e.path);
       const bool drawn = parent_drawn && n.visible;
       n.blend = to_blend(layer->blendmode());
       n.opacity = layer->opacity();
@@ -888,23 +888,38 @@ class Document final : public PsdDocument {
   std::unordered_map<const psapi::Layer<T>*, std::shared_ptr<LayerPixels>> replaced_;
   std::string slot_layer_;
   uint32_t max_edge_;  // Limits::max_edge, for replaced smart objects' canvases
+  bool as_is_;         // open_saved(): layer names have no special meaning
 };
 
 template <typename T>
-std::unique_ptr<PsdDocument> open_as(const std::string& path, const HeaderInfo& header, const std::string& slot_layer,
-                                     uint32_t max_edge) {
+std::unique_ptr<PsdDocument> open_as(psapi::File& in, const std::string& path, const HeaderInfo& header,
+                                     const std::string& slot_layer, uint32_t max_edge, bool as_is) {
   auto doc = std::make_unique<psapi::PhotoshopFile>();
-  {
-    psapi::File in(path);
-    psapi::ProgressCallback callback{};
-    doc->read(in, callback);
-  }
+  psapi::ProgressCallback callback{};
+  doc->read(in, callback);
   psapi::LayerInfo* li = layer_info_of(*doc, header.depth);
   if (!li || li->m_LayerRecords.empty()) {
     throw PsdError(ErrorCode::no_design_slot, "The document has no layers, only a flattened image: psd-node renders layered documents");
   }
   auto infos = scan_records(*li, header.depth == 32);
-  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer, max_edge);
+  return std::make_unique<Document<T>>(path, header, std::move(doc), std::move(infos), slot_layer, max_edge, as_is);
+}
+
+std::unique_ptr<PsdDocument> open_file(psapi::File& in, const std::string& path, const HeaderInfo& h,
+                                       const std::string& slot_layer, uint32_t max_edge, bool as_is) {
+  try {
+    switch (h.depth) {
+      case 8: return open_as<psapi::bpp8_t>(in, path, h, slot_layer, max_edge, as_is);
+      case 16: return open_as<psapi::bpp16_t>(in, path, h, slot_layer, max_edge, as_is);
+      default: return open_as<psapi::bpp32_t>(in, path, h, slot_layer, max_edge, as_is);
+    }
+  } catch (const PsdError&) {
+    throw;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& ex) {
+    throw PsdError(ErrorCode::internal, "Couldn't parse the template: " + tidy_library_message(ex.what()));
+  }
 }
 
 }  // namespace
@@ -952,19 +967,26 @@ std::unique_ptr<PsdDocument> PsdDocument::open(const std::string& path, const Li
                                                const std::string& slot_layer) {
   init_libraries();
   const HeaderInfo h = read_header(path, limits);
+  std::unique_ptr<psapi::File> in;
   try {
-    switch (h.depth) {
-      case 8: return open_as<psapi::bpp8_t>(path, h, slot_layer, limits.max_edge);
-      case 16: return open_as<psapi::bpp16_t>(path, h, slot_layer, limits.max_edge);
-      default: return open_as<psapi::bpp32_t>(path, h, slot_layer, limits.max_edge);
-    }
-  } catch (const PsdError&) {
-    throw;
+    in = std::make_unique<psapi::File>(fs::path(path));
   } catch (const std::bad_alloc&) {
     throw;
   } catch (const std::exception& ex) {
     throw PsdError(ErrorCode::internal, "Couldn't parse the template: " + tidy_library_message(ex.what()));
   }
+  return open_file(*in, path, h, slot_layer, limits.max_edge, false);
+}
+
+std::unique_ptr<PsdDocument> PsdDocument::open_saved(std::variant<std::string, std::vector<uint8_t>> source,
+                                                     const HeaderInfo& header) {
+  init_libraries();
+  if (auto* path = std::get_if<std::string>(&source)) {
+    psapi::File in{fs::path(*path)};
+    return open_file(in, *path, header, {}, UINT32_MAX, true);
+  }
+  psapi::File in(std::move(std::get<std::vector<uint8_t>>(source)));
+  return open_file(in, "document.psd", header, {}, UINT32_MAX, true);
 }
 
 }  // namespace psdnative

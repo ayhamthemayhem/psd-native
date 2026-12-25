@@ -4,12 +4,13 @@
 [![license: MIT](https://img.shields.io/npm/l/@auxiox/psd-node.svg)](#license)
 [![node](https://img.shields.io/node/v/@auxiox/psd-node.svg)](#install)
 
-Render Photoshop documents in Node.js, without Photoshop.
+Render, edit and create Photoshop documents in Node.js, without Photoshop.
 
 `@auxiox/psd-node` reads PSD and PSB files, composites their layers following Photoshop's rules
 (blend modes, masks, clipping, groups) and gives you the pixels. It can also swap the contents of
 smart objects for your own images, following the smart object's transform, perspective and warp, so
-one document can be rendered again and again with different pictures in it.
+one document can be rendered again and again with different pictures in it. And it can edit: change,
+add, move and remove layers, then save a PSD that keeps everything else in the file.
 
 It is a Node-API addon over the C++ library [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI),
 with prebuilt binaries: nothing to compile and no system libraries to install. The pixels come back
@@ -37,6 +38,10 @@ await sharp(image.data, { raw: { width: image.width, height: image.height, chann
 - **Replace smart object contents** with PNG, JPEG or WebP images, fitted to the smart object's
   canvas and placed with its scale, rotation, perspective and warp (custom warps included).
 - **Hide layers** for a single render, by path or by naming convention.
+- **Edit and create documents**: layer names, opacity, fill, visibility, blend modes, clipping and
+  position; new image layers and groups; reordering and removing. Saving rewrites only what you
+  changed, so text, effects, adjustment layers, vector shapes, guides and metadata stay editable in
+  Photoshop.
 - **Inspect documents**: size, bit depth, replaceable smart objects, and warnings for unsupported
   features such as layer effects and adjustment layers.
 - **Async and non-blocking**: work runs on libuv's thread pool; every call returns a Promise.
@@ -175,6 +180,39 @@ async function worker() {
 await Promise.all([worker(), worker()])
 ```
 
+### Edit a document and save it
+
+```ts
+import { openPsd } from '@auxiox/psd-node'
+
+const doc = await openPsd('poster.psd')
+
+doc.layer('Header/Logo').set({ opacity: 0.8, blendMode: 'multiply' })
+doc.layer('Draft notes').remove()
+await doc.addImage({ path: 'photo.png', name: 'Photo', x: 100, y: 80 })
+
+await doc.save('poster-final.psd')
+```
+
+### Create a document, with drawn shapes
+
+`addImage` takes pixels as well as files, so anything that can draw RGBA can fill a layer. Here sharp
+draws an SVG (the layer holds pixels: the shape isn't an editable vector in Photoshop).
+
+```ts
+import { createPsd } from '@auxiox/psd-node'
+
+const doc = createPsd({ width: 800, height: 600 })
+const badge = Buffer.from(
+  '<svg width="300" height="120"><rect width="300" height="120" rx="16" fill="#ff3366"/></svg>',
+)
+const { data, info } = await sharp(badge).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+
+const group = doc.addGroup({ name: 'Badges' })
+await doc.addImage({ data, width: info.width, height: info.height, name: 'Badge', x: 40, y: 40, parent: group })
+await doc.save('badges.psd')
+```
+
 ### Handle bad files
 
 ```ts
@@ -196,7 +234,7 @@ async function preview(path: string) {
 ## API
 
 ```ts
-import { inspect, render, version, PsdError } from '@auxiox/psd-node'
+import { inspect, render, openPsd, createPsd, version, PsdError } from '@auxiox/psd-node'
 ```
 
 `inspect` and `render` can be called concurrently from anywhere; each runs on libuv's thread pool.
@@ -261,6 +299,49 @@ The result:
 - **`timings`** is how long loading the document, replacing the smart objects and compositing
   took, in milliseconds.
 
+### `openPsd(path, options?)` and `createPsd(options)`
+
+`openPsd` resolves to a `PsdDocument`; `options` are the [limits](#options). `createPsd` returns an
+empty, transparent one: `{ width, height, bitDepth?: 8 | 16 | 32, format?: 'psd' | 'psb' }`. A document
+that holds only a flattened image opens with it as a `Background` layer.
+
+The whole file is held in memory while the document is in use.
+
+**`PsdDocument`**
+
+| | |
+| --- | --- |
+| `width`, `height`, `bitDepth`, `format` | Read-only. |
+| `layers` | The top-level layers, top of the panel first. |
+| `layer(path)` | The layer at a path such as `'Header/Logo'` (the topmost, if several match). Throws `layer_not_found`; `findLayer(path)` returns `undefined` instead. |
+| `addImage(options)` | Promise of a new pixel layer, from `path` (PNG, JPEG, WebP) or from `data`, `width` and `height` (8-bit RGBA, straight alpha, sRGB), at its own size. |
+| `addGroup(options?)` | A new, empty group. |
+| `render()` | Draws the document as it is now; the result is like [`render()`](#renderrequest-options)'s. `@design` and `@hide` names have no special meaning here. |
+| `save(path)` | Writes the document, replacing the file if there is one, and resolves to `{ warnings }`. |
+
+`addImage` and `addGroup` also take the layer properties below, and `parent` (a group) and `index`
+(0, the default, is the top).
+
+**`Layer`**
+
+| | |
+| --- | --- |
+| `name`, `opacity`, `fill` (0–1), `visible`, `clipped`, `locked`, `blendMode` | Read, assign, or change several at once with `set({ ... })`. Blend modes are named like `'multiply'` and `'color-dodge'`; groups also have `'pass-through'`. |
+| `x`, `y` | The top left corner in document pixels. Can only be changed on pixel layers without a vector mask; a pixel mask moves along. |
+| `type`, `width`, `height`, `path`, `parent`, `index`, `children` | Read-only. `type` is `'pixel'`, `'group'`, `'artboard'`, `'text'`, `'shape'`, `'fill'`, `'smart-object'` or `'adjustment'`. |
+| `moveTo({ parent?, index? })` | Moves the layer; `parent: null` is the top level. |
+| `remove()` | Removes the layer, and everything in it if it's a group. |
+
+About saving:
+
+- A document you didn't change is copied byte for byte. In one you did, only the changed layers are
+  rewritten. Photoshop's thumbnail is dropped (Photoshop makes a new one when it saves).
+- The merged preview other programs show is drawn again by this library, so it lacks what `render()`
+  doesn't draw, such as layer effects; `warnings` lists that. The layers themselves keep it all, and
+  Photoshop draws from the layers.
+- The file is written under a temporary name and moved into place when it is complete.
+- The format stays what it was: a PSB can't be saved as `.psd`, or the reverse.
+
 ### `version()`
 
 ```ts
@@ -309,6 +390,9 @@ Failures reject with a `PsdError` that has a `code` and, when one layer is to bl
 | `slot_not_found` | `render` was asked to fill a slot the document doesn't have. |
 | `artwork_invalid` | An image file can't be decoded (not PNG, JPEG or WebP; truncated; empty). |
 | `smart_object_linked` | A `@design` smart object links to an external file; it must be embedded. |
+| `layer_not_found` | The document has no such layer, or it was removed. |
+| `unsupported_edit` | The document or layer can't be changed that way: moving a text layer, for example. |
+| `write_failed` | `save` couldn't write the file. |
 | `internal` | Anything else, including documents PhotoshopAPI can't parse ("Couldn't parse the template: ..."). |
 
 ## Warnings
@@ -457,7 +541,8 @@ keep firing with no gap over 50 ms.
   profile, yourself. Convert images to the document's color space before placing them.
 - **Some files can't be parsed**, among them some written by GIMP or very old software. They reject with
   `internal`.
-- **Read-only:** the library renders documents; it doesn't write PSD files.
+- **Editing** doesn't cover text contents, vector shapes, layer effects, adjustment settings, masks or
+  smart object contents yet: they are kept as they are. `render()`'s `slots` only affect that render.
 - **Platforms:** macOS on Apple Silicon and Linux x64 with glibc (see [Install](#install)).
 
 ## License

@@ -59,6 +59,28 @@ Pinned: **v0.9.1**, commit `055cad5` (2026-05-01), the latest tag when step 0 ra
 | stderr noise | OpenImageIO's PNG reader uses libpng's default error handler, so a corrupt PNG prints one `libpng error: …` line to stderr before the render rejects with `artwork_invalid`. Nothing else prints (PhotoshopAPI's logger is quiet, patch 0001). |
 | Timings | `loadMs` covers opening the template and checking the request's slots; `replaceMs` decoding and placing the artwork (mostly JPEG/PNG decode); `compositeMs` compositing plus conversion to 8-bit RGBA. |
 
+## Editing and saving (`openPsd()`)
+
+PhotoshopAPI isn't used to write files. Its load → save round trip loses data (checked on its own 71
+sample files): layers without an `iOpa` block come back with Fill 0%, `vmsk` vector masks and most image
+resources (guides, slices, XMP, saved paths) are dropped, and the merged image is blank. The losses
+happen while reading, so patching its writer wouldn't be enough.
+
+Instead `src/raw_psd.cc` splits the file into sections, layer records and tagged blocks, keeps each as
+the bytes it was read from, and replaces only what an edit changes. PhotoshopAPI stays the renderer:
+`doc.render()` serializes to memory and parses that; `save()` writes the layers to a temporary file,
+renders it, and appends the merged image (the last section of a PSD), then renames the file into place.
+So every edited file has been read back before it replaces anything.
+
+| Topic | What it does |
+| --- | --- |
+| Check | `test/golden/save.test.ts`: for all 59 RGB files of the corpus, an unedited save is identical, and an edited one has the same structure (read by ag-psd) and pixels. Not checked in Photoshop itself. |
+| Changed by an edit | Thumbnail (1033, 1036) dropped; `versionInfo` (1057) says the merged image is real; layer ID seed (1044) raised. When layers are added, moved or removed, 1024, 1026, 1069 and 1072 (one entry per layer) are dropped. |
+| Merged image | RLE at 8/16 bits, raw at 32, colours blended onto white as Photoshop does. A document without transparency that becomes transparent gets a transparency channel, unless it has saved alpha channels, which are copied as they are. |
+| New layers | RLE at 8 bits, ZIP without prediction at 16 and 32. |
+| Removed smart objects | Their embedded file stays in the document's linked data. |
+| Fuzzing | 41,000 damaged variants of the corpus parsed, edited and serialized under ASan + UBSan: no reports. |
+
 ## Library-internal threading
 
 - 16 source files use `std::execution::par` / `par_unseq` (channel compression and decompression,

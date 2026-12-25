@@ -1,0 +1,92 @@
+--- a/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp
++++ b/PhotoshopAPI/src/PhotoshopFile/LayerAndMaskInformation.cpp
+@@ -787,6 +787,24 @@
+ // ---------------------------------------------------------------------------------------------------------------------
+ void ChannelImageData::read(ByteStream& stream, const FileHeader& header, const uint64_t offset, const LayerRecord& layerRecord)
+ {
++	// psd-native patch: extents come from the file and can be anything. A negative size (Photoshop
++	// writes empty masks with a bottom of -1) is empty, not 4 billion rows, and width * height must fit
++	// in the 32-bit products below.
++	auto channelCoordinates = [](const ChannelExtents extents)
++	{
++		const int64_t width = std::max<int64_t>(0, static_cast<int64_t>(extents.right) - extents.left);
++		const int64_t height = std::max<int64_t>(0, static_cast<int64_t>(extents.bottom) - extents.top);
++		if (width > 0 && height > std::numeric_limits<int32_t>::max() / width)
++		{
++			PSAPI_LOG_ERROR("ChannelImageData", "A layer or mask is too large: %" PRIu64 " x %" PRIu64 " pixels",
++				static_cast<uint64_t>(width), static_cast<uint64_t>(height));
++		}
++		ChannelCoordinates coordinates = generateChannelCoordinates(extents);
++		coordinates.width = static_cast<int32_t>(width);
++		coordinates.height = static_cast<int32_t>(height);
++		return coordinates;
++	};
++
+ 	PSAPI_PROFILE_FUNCTION();
+ 
+ 	FileSection::initialize(offset, 0u);
+@@ -802,9 +820,8 @@
+ 	}
+ 
+ 	// Allocate a binary vector for the maximum extents such that we can then reuse the buffer in the loops rather than reallocating memory
+-	ChannelCoordinates extent = generateChannelCoordinates(ChannelExtents(layerRecord.m_Top, layerRecord.m_Left, layerRecord.m_Bottom, layerRecord.m_Right));
+-	uint32_t maxWidth = extent.width;
+-	uint32_t maxHeight = extent.height;
++	ChannelCoordinates extent = channelCoordinates(ChannelExtents(layerRecord.m_Top, layerRecord.m_Left, layerRecord.m_Bottom, layerRecord.m_Right));
++	uint64_t maxPixels = static_cast<uint64_t>(extent.width) * static_cast<uint64_t>(extent.height);
+ 	if (layerRecord.m_LayerMaskData.has_value())
+ 	{
+ 		// psd-native patch: size the buffer for both mask records (vector and pixel).
+@@ -813,29 +830,22 @@
+ 			if (!maskPtr->has_value()) continue;
+ 			const LayerRecords::LayerMask& mask = maskPtr->value();
+ 			// Generate our coordinates from the mask extents instead
+-			ChannelCoordinates lrMask = generateChannelCoordinates(ChannelExtents(mask.m_Top, mask.m_Left, mask.m_Bottom, mask.m_Right));
+-			if (static_cast<uint32_t>(lrMask.width) > maxWidth)
+-			{
+-				maxWidth = static_cast<uint32_t>(lrMask.width);
+-			}
+-			if (static_cast<uint32_t>(lrMask.height) > maxHeight)
+-			{
+-				maxHeight = static_cast<uint32_t>(lrMask.height);
+-			}
++			ChannelCoordinates lrMask = channelCoordinates(ChannelExtents(mask.m_Top, mask.m_Left, mask.m_Bottom, mask.m_Right));
++			maxPixels = std::max(maxPixels, static_cast<uint64_t>(lrMask.width) * static_cast<uint64_t>(lrMask.height));
+ 		}
+ 	}
+ 	std::vector<uint8_t> buffer;
+ 	if (header.m_Depth == Enum::BitDepth::BD_8)
+ 	{
+-		buffer = std::vector<uint8_t>(maxWidth * maxHeight * sizeof(uint8_t));
++		buffer = std::vector<uint8_t>(maxPixels * sizeof(uint8_t));
+ 	}
+ 	else if (header.m_Depth == Enum::BitDepth::BD_16)
+ 	{
+-		buffer = std::vector<uint8_t>(maxWidth * maxHeight * sizeof(uint16_t));
++		buffer = std::vector<uint8_t>(maxPixels * sizeof(uint16_t));
+ 	}
+ 	else if (header.m_Depth == Enum::BitDepth::BD_32)
+ 	{
+-		buffer = std::vector<uint8_t>(maxWidth * maxHeight * sizeof(float32_t));
++		buffer = std::vector<uint8_t>(maxPixels * sizeof(float32_t));
+ 	}
+ 
+ 
+@@ -851,7 +861,7 @@
+ 		const uint64_t channelOffset = channelOffsets[index];
+ 
+ 		// Generate our coordinates from the layer extents
+-		ChannelCoordinates coordinates = generateChannelCoordinates(ChannelExtents(layerRecord.m_Top, layerRecord.m_Left, layerRecord.m_Bottom, layerRecord.m_Right));
++		ChannelCoordinates coordinates = channelCoordinates(ChannelExtents(layerRecord.m_Top, layerRecord.m_Left, layerRecord.m_Bottom, layerRecord.m_Right));
+ 
+ 		// If the channel is a mask the extents are actually stored in the layermaskdata
+ 		// psd-native patch: channel -2 uses the first mask record (the vector mask when there is one),
+@@ -869,7 +879,7 @@
+ 				{
+ 					const LayerRecords::LayerMask& mask = record.value();
+ 					// Generate our coordinates from the mask extents instead
+-					coordinates = generateChannelCoordinates(ChannelExtents(mask.m_Top, mask.m_Left, mask.m_Bottom, mask.m_Right));
++					coordinates = channelCoordinates(ChannelExtents(mask.m_Top, mask.m_Left, mask.m_Bottom, mask.m_Right));
+ 				}
+ 			}
+ 		}

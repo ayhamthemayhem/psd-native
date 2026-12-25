@@ -18,6 +18,9 @@ enum class ErrorCode {
   slot_not_found,
   artwork_invalid,
   smart_object_linked,
+  layer_not_found,
+  unsupported_edit,
+  write_failed,
   internal,
 };
 
@@ -31,6 +34,9 @@ inline const char* to_string(ErrorCode code) noexcept {
     case ErrorCode::slot_not_found: return "slot_not_found";
     case ErrorCode::artwork_invalid: return "artwork_invalid";
     case ErrorCode::smart_object_linked: return "smart_object_linked";
+    case ErrorCode::layer_not_found: return "layer_not_found";
+    case ErrorCode::unsupported_edit: return "unsupported_edit";
+    case ErrorCode::write_failed: return "write_failed";
     case ErrorCode::internal: return "internal";
   }
   return "internal";

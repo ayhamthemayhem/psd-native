@@ -9,7 +9,7 @@ import { crc32, deflateSync } from 'node:zlib'
 
 import { inspect, PsdError, render } from '../../dist/index.js'
 import type { PsdErrorCode } from '../../dist/index.js'
-import { fixtures } from '../helpers/fixtures.ts'
+import { corpus, fixtures } from '../helpers/fixtures.ts'
 import type { Fixtures } from '../helpers/fixtures.ts'
 
 const MB = 1024 * 1024
@@ -130,4 +130,10 @@ describe('limits: artwork', () => {
     assert.equal(await into(f.artBig, { maxEdge: 599 }), 'too_large')
     assert.equal(await into(f.artBig, { maxEdge: 600 }), 'resolved')
   })
+})
+
+test('an empty mask stored with a height of -1 costs no memory', async () => {
+  // PhotoshopAPI took the height for 4 billion rows and cleared a 4 GB buffer on every load.
+  await inspect(corpus('Masks/Masks_8bit.psd'))
+  assert.ok(process.resourceUsage().maxRSS < 1024 * 1024, `peak ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`)
 })

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "composite.h"
@@ -35,6 +36,11 @@ class PsdDocument {
   // slot "default", for templates whose design layer isn't named "@design".
   static std::unique_ptr<PsdDocument> open(const std::string& path, const Limits& limits,
                                            const std::string& slot_layer = {});
+
+  // A document psd-node has just written (edit.cc), from a file or from memory; the merged image at its
+  // end may be missing. It is drawn as Photoshop shows it: "@design" and "@hide" names mean nothing.
+  static std::unique_ptr<PsdDocument> open_saved(std::variant<std::string, std::vector<uint8_t>> source,
+                                                 const HeaderInfo& header);
 
   virtual ~PsdDocument() = default;
 
