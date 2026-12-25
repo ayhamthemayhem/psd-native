@@ -114,7 +114,32 @@ What it does, and why:
 
 ## CI and releases
 
-`.github/workflows/prebuild.yml`, on every pull request and every push to `main` (the runs on
+**GitHub Actions is paused**: the workflow only runs when started by hand, and releases are made from
+the maintainer's Mac.
+
+### Releasing from this computer
+
+Needs Docker running, for the Linux binary. Bump `version` in `package.json` first; it is compiled into
+both binaries.
+
+```sh
+npm ci
+npm run build && build/psd_core_tests && npm test       # macOS: build and test
+npm run package:prebuild                                # prebuilds/darwin-arm64
+docker build --platform linux/amd64 -f docker/Dockerfile.build \
+  --output type=local,dest=prebuilds .                  # Linux: build, test, prebuilds/linux-x64
+npm run build:ts
+node tools/check-pack.mjs                               # both binaries are there, nothing else is
+npm login                                               # an npm account in the auxiox org
+npm publish --access public
+```
+
+On an Apple Silicon Mac the Linux build runs under emulation, so it is slow and heavy. Versions
+published this way have no provenance statement.
+
+### The paused workflow
+
+With its automatic triggers restored, `.github/workflows/prebuild.yml` runs on every pull request and every push to `main` (the runs on
 `main` fill the caches that pull requests start from):
 
 - `darwin-arm64` on `macos-15`: build, core tests, `npm test`, prebuild.

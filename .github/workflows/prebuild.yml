@@ -1,15 +1,19 @@
 # Builds and tests the addon on both platforms, and assembles the npm package.
+# With its automatic triggers on (they are paused, see below):
 #   Pull requests: build + test both platforms, then check the package contents.
 #   Pushes to main: the same. Caches saved here can be restored by every pull request; a pull
 #                   request's own caches are only visible to that pull request.
 #   Tags v*:       the same, then publish to npmjs.com (trusted publishing: no token, see the README).
 name: prebuild
 
+# Paused: only runs when started by hand. Releases are built and published from the maintainer's
+# computer (docs/maintaining.md). To turn it back on, restore these triggers:
+#   pull_request:
+#   push:
+#     branches: [main]
+#     tags: ['v*']
 on:
-  pull_request:
-  push:
-    branches: [main]
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
